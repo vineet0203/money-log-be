@@ -22,11 +22,20 @@ const app = express();
 // Trust the first proxy to allow express-rate-limit to read X-Forwarded-For
 app.set('trust proxy', 1);
 
+const allowedOrigins = (process.env.CORS_ORIGINS || process.env.FRONTEND_URL || 'http://localhost:3000')
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
 const corsOptions = {
   origin: (origin, callback) => {
     // Allow mobile apps, curl, or requests with no origin header
     if (!origin) return callback(null, true);
-    return callback(null, true);
+    const normalizedOrigin = origin.replace(/\/$/, '');
+    if (allowedOrigins.includes('*') || allowedOrigins.includes(normalizedOrigin)) {
+      return callback(null, true);
+    }
+    return callback(new Error(`Not allowed by CORS: ${origin}`));
   },
   credentials: true,
 };
