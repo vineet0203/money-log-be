@@ -93,13 +93,26 @@ function handleAuthResponse({ res, req, accessToken, refreshToken, user, statusC
  */
 async function seedDefaultCategories(userId) {
   const defaultCategories = [
-    { name: 'Entertainment', icon: 'film-outline', color: '#F59E0B' },
-    { name: 'Food', icon: 'restaurant-outline', color: '#EF4444' },
-    { name: 'Travelling', icon: 'airplane-outline', color: '#3B82F6' },
+    { name: 'Mortgage', icon: 'home-outline', color: '#8B5CF6' },
+    { name: 'Rent', icon: 'business-outline', color: '#6366F1' },
     { name: 'Electricity', icon: 'flash-outline', color: '#EAB308' },
-    { name: 'Phone', icon: 'call-outline', color: '#10B981' },
-    { name: 'Internet', icon: 'wifi-outline', color: '#6366F1' },
-    { name: 'Others', icon: 'help-circle-outline', color: '#94A3B8' },
+    { name: 'Water', icon: 'water-outline', color: '#0EA5E9' },
+    { name: 'Natural Gas', icon: 'flame-outline', color: '#F97316' },
+    { name: 'Trash & Recycling', icon: 'trash-outline', color: '#10B981' },
+    { name: 'Internet', icon: 'wifi-outline', color: '#3B82F6' },
+    { name: 'Mobile Phone', icon: 'phone-portrait-outline', color: '#14B8A6' },
+    { name: 'Cable & Streaming', icon: 'tv-outline', color: '#EC4899' },
+    { name: 'Auto Loan', icon: 'car-outline', color: '#D946EF' },
+    { name: 'Auto Insurance', icon: 'shield-checkmark-outline', color: '#059669' },
+    { name: 'Home Insurance', icon: 'shield-outline', color: '#7C3AED' },
+    { name: 'Health Insurance', icon: 'heart-outline', color: '#EF4444' },
+    { name: 'Credit Cards', icon: 'card-outline', color: '#F59E0B' },
+    { name: 'Student Loans', icon: 'school-outline', color: '#2563EB' },
+    { name: 'Personal Loans', icon: 'wallet-outline', color: '#64748B' },
+    { name: 'Medical Bills', icon: 'medkit-outline', color: '#F43F5E' },
+    { name: 'Tuition & Childcare', icon: 'people-outline', color: '#06B6D4' },
+    { name: 'Property Taxes & HOA', icon: 'receipt-outline', color: '#84CC16' },
+    { name: 'Software & Subscriptions', icon: 'apps-outline', color: '#A855F7' },
   ];
 
   for (const cat of defaultCategories) {

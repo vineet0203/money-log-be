@@ -7,6 +7,9 @@ router.use(verifyToken);
 
 router.get('/', subscriptionController.getSubscriptions);
 router.get('/stats', subscriptionController.getSubscriptionStats);
+router.get('/bills-stats', subscriptionController.getBillStats);
+router.get('/bills-list', subscriptionController.getBillsList);
+router.get('/bills-calendar', subscriptionController.getBillsCalendar);
 router.get('/preview', subscriptionController.previewRecurrence);
 router.get('/catch-up', subscriptionController.getCatchUpOccurrences);
 router.post('/catch-up/bulk', subscriptionController.bulkProcessCatchUp);
