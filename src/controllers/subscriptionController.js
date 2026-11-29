@@ -91,6 +91,22 @@ exports.getBillsList = async (req, res) => {
     const targetMonth = isValidMonth ? rawMonth : defaultMonth;
     const monthStart = `${targetMonth}-01`;
 
+    // When no specific month is requested, include:
+    // 1. All occurrences in the current month (due, paid, missed)
+    // 2. If today is the 20th or later, also include upcoming occurrences within the next 15 days
+    const dateScopeSql = isValidMonth
+      ? `AND ro.due_date >= ? AND ro.due_date <= LAST_DAY(?)`
+      : `AND (
+          (ro.due_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01') AND ro.due_date <= LAST_DAY(CURDATE()))
+          OR (
+            DAY(CURDATE()) >= 20
+            AND ro.status = 'due'
+            AND ro.due_date > LAST_DAY(CURDATE())
+            AND ro.due_date <= DATE_ADD(CURDATE(), INTERVAL 15 DAY)
+          )
+        )`;
+    const dateScopeParams = isValidMonth ? [monthStart, monthStart] : [];
+
     const tab = typeof req.query.tab === 'string' ? req.query.tab : 'all';
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
@@ -118,8 +134,7 @@ exports.getBillsList = async (req, res) => {
         AND s.type = 'expense'
         AND s.status != 'cancelled'
         AND ro.status IN ('due', 'paid', 'missed')
-        AND ro.due_date >= ?
-        AND ro.due_date <= LAST_DAY(?)
+        ${dateScopeSql}
     `;
 
     let tabFilterSql = '';
@@ -141,8 +156,7 @@ exports.getBillsList = async (req, res) => {
         AND s.type = 'expense'
         AND s.status != 'cancelled'
         AND ro.status IN ('due', 'paid', 'missed')
-        AND ro.due_date >= ?
-        AND ro.due_date <= LAST_DAY(?)
+        ${dateScopeSql}
         ${tabFilterSql}
     `;
 
@@ -170,9 +184,9 @@ exports.getBillsList = async (req, res) => {
 
     const countQuery = `SELECT COUNT(*) AS total ${baseWhere}`;
 
-    const [[countsRow]] = await pool.query(tabCountsQuery, [req.user.id, monthStart, monthStart]);
-    const [rows] = await pool.query(listQuery, [req.user.id, monthStart, monthStart, limit, offset]);
-    const [[countRow]] = await pool.query(countQuery, [req.user.id, monthStart, monthStart]);
+    const [[countsRow]] = await pool.query(tabCountsQuery, [req.user.id, ...dateScopeParams]);
+    const [rows] = await pool.query(listQuery, [req.user.id, ...dateScopeParams, limit, offset]);
+    const [[countRow]] = await pool.query(countQuery, [req.user.id, ...dateScopeParams]);
 
     const totalItems = Number(countRow?.total || 0);
     const totalPages = Math.max(1, Math.ceil(totalItems / limit));
