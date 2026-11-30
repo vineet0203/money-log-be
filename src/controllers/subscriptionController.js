@@ -47,7 +47,12 @@ exports.getBillsCalendar = async (req, res) => {
         ro.recurring_id,
         s.name,
         ro.due_date,
-        DAY(ro.due_date) AS day,
+        DAY(
+          CASE
+            WHEN ro.status = 'paid' THEN COALESCE(t.date, DATE(ro.paid_at), ro.due_date)
+            ELSE ro.due_date
+          END
+        ) AS day,
         ro.amount,
         CASE
           WHEN ro.status = 'paid' THEN 'Paid'
@@ -57,16 +62,29 @@ exports.getBillsCalendar = async (req, res) => {
         END AS status
       FROM recurring_occurrences ro
       INNER JOIN subscriptions s ON s.id = ro.recurring_id
+      LEFT JOIN transactions t ON t.id = ro.transaction_id
       WHERE ro.user_id = ?
         AND s.type = 'expense'
         AND s.status != 'cancelled'
         AND ro.status IN ('due', 'paid', 'missed')
-        AND ro.due_date >= ?
-        AND ro.due_date <= LAST_DAY(?)
+        AND (
+          (ro.due_date >= ? AND ro.due_date <= LAST_DAY(?))
+          OR (
+            ro.status = 'paid'
+            AND COALESCE(t.date, DATE(ro.paid_at)) >= ?
+            AND COALESCE(t.date, DATE(ro.paid_at)) <= LAST_DAY(?)
+          )
+        )
       ORDER BY ro.due_date ASC, ro.id ASC
     `;
 
-    const [rows] = await pool.query(query, [req.user.id, monthStart, monthStart]);
+    const [rows] = await pool.query(query, [
+      req.user.id,
+      monthStart,
+      monthStart,
+      monthStart,
+      monthStart,
+    ]);
 
     res.status(200).json({
       month: targetMonth,
@@ -93,11 +111,24 @@ exports.getBillsList = async (req, res) => {
 
     // When no specific month is requested, include:
     // 1. All occurrences in the current month (due, paid, missed)
-    // 2. If today is the 20th or later, also include upcoming occurrences within the next 15 days
+    // 2. Any bill paid in the current month (even if its due_date was in the next month)
+    // 3. If today is the 20th or later, also include upcoming due occurrences within the next 15 days
     const dateScopeSql = isValidMonth
-      ? `AND ro.due_date >= ? AND ro.due_date <= LAST_DAY(?)`
+      ? `AND (
+          (ro.due_date >= ? AND ro.due_date <= LAST_DAY(?))
+          OR (
+            ro.status = 'paid'
+            AND COALESCE(t.date, DATE(ro.paid_at)) >= ?
+            AND COALESCE(t.date, DATE(ro.paid_at)) <= LAST_DAY(?)
+          )
+        )`
       : `AND (
           (ro.due_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01') AND ro.due_date <= LAST_DAY(CURDATE()))
+          OR (
+            ro.status = 'paid'
+            AND COALESCE(t.date, DATE(ro.paid_at)) >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+            AND COALESCE(t.date, DATE(ro.paid_at)) <= LAST_DAY(CURDATE())
+          )
           OR (
             DAY(CURDATE()) >= 20
             AND ro.status = 'due'
@@ -105,7 +136,7 @@ exports.getBillsList = async (req, res) => {
             AND ro.due_date <= DATE_ADD(CURDATE(), INTERVAL 15 DAY)
           )
         )`;
-    const dateScopeParams = isValidMonth ? [monthStart, monthStart] : [];
+    const dateScopeParams = isValidMonth ? [monthStart, monthStart, monthStart, monthStart] : [];
 
     const tab = typeof req.query.tab === 'string' ? req.query.tab : 'all';
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
@@ -130,6 +161,7 @@ exports.getBillsList = async (req, res) => {
         COALESCE(SUM(CASE WHEN ro.status = 'missed' OR (ro.status = 'due' AND ro.due_date < CURDATE()) THEN 1 ELSE 0 END), 0) AS overdue_count
       FROM recurring_occurrences ro
       INNER JOIN subscriptions s ON s.id = ro.recurring_id
+      LEFT JOIN transactions t ON t.id = ro.transaction_id
       WHERE ro.user_id = ?
         AND s.type = 'expense'
         AND s.status != 'cancelled'
@@ -152,6 +184,7 @@ exports.getBillsList = async (req, res) => {
       FROM recurring_occurrences ro
       INNER JOIN subscriptions s ON s.id = ro.recurring_id
       LEFT JOIN categories c ON s.category_id = c.id
+      LEFT JOIN transactions t ON t.id = ro.transaction_id
       WHERE ro.user_id = ?
         AND s.type = 'expense'
         AND s.status != 'cancelled'
@@ -236,12 +269,19 @@ exports.getBillStats = async (req, res) => {
         COALESCE(SUM(CASE WHEN ro.status = 'paid' THEN 1 ELSE 0 END), 0) AS paid_count
       FROM recurring_occurrences ro
       INNER JOIN subscriptions s ON s.id = ro.recurring_id
+      LEFT JOIN transactions t ON t.id = ro.transaction_id
       WHERE ro.user_id = ?
         AND s.type = 'expense'
         AND s.status != 'cancelled'
         AND ro.status IN ('due', 'paid', 'missed')
-        AND ro.due_date >= ?
-        AND ro.due_date <= LAST_DAY(?)
+        AND (
+          (ro.due_date >= ? AND ro.due_date <= LAST_DAY(?))
+          OR (
+            ro.status = 'paid'
+            AND COALESCE(t.date, DATE(ro.paid_at)) >= ?
+            AND COALESCE(t.date, DATE(ro.paid_at)) <= LAST_DAY(?)
+          )
+        )
     `;
 
     const nextDueQuery = `
@@ -262,7 +302,13 @@ exports.getBillStats = async (req, res) => {
       LIMIT 1
     `;
 
-    const [[statsRow]] = await pool.query(statsQuery, [req.user.id, monthStart, monthStart]);
+    const [[statsRow]] = await pool.query(statsQuery, [
+      req.user.id,
+      monthStart,
+      monthStart,
+      monthStart,
+      monthStart,
+    ]);
     const [nextDueRows] = await pool.query(nextDueQuery, [req.user.id]);
     const nextDue = nextDueRows[0] || null;
 
