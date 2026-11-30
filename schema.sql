@@ -806,4 +806,50 @@ CREATE TABLE `pos_daily_aggregates` (
   CONSTRAINT `fk_pos_daily_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+DROP TABLE IF EXISTS `user_subscriptions`;
+CREATE TABLE `user_subscriptions` (
+  `id` INT NOT NULL AUTO_INCREMENT,
+  `user_id` INT NOT NULL,
+  `plan_id` ENUM('free', 'personal-pro', 'family-business') NOT NULL DEFAULT 'free',
+  `billing_interval` ENUM('monthly', 'yearly') NOT NULL DEFAULT 'monthly',
+  `status` ENUM('active', 'trialing', 'past_due', 'canceled', 'expired', 'incomplete') NOT NULL DEFAULT 'active',
+  `stripe_customer_id` VARCHAR(255) DEFAULT NULL,
+  `stripe_subscription_id` VARCHAR(255) DEFAULT NULL,
+  `stripe_price_id` VARCHAR(255) DEFAULT NULL,
+  `current_period_start` DATETIME DEFAULT NULL,
+  `current_period_end` DATETIME DEFAULT NULL,
+  `cancel_at_period_end` TINYINT(1) NOT NULL DEFAULT 0,
+  `created_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_user_sub_user` (`user_id`),
+  KEY `idx_user_sub_customer` (`stripe_customer_id`),
+  KEY `idx_user_sub_stripe_id` (`stripe_subscription_id`),
+  CONSTRAINT `fk_user_sub_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+DROP TABLE IF EXISTS `plan_payments`;
+CREATE TABLE `plan_payments` (
+  `id` INT NOT NULL AUTO_INCREMENT,
+  `user_id` INT NOT NULL,
+  `user_subscription_id` INT DEFAULT NULL,
+  `plan_id` ENUM('free', 'personal-pro', 'family-business') NOT NULL,
+  `billing_interval` ENUM('monthly', 'yearly') NOT NULL DEFAULT 'monthly',
+  `stripe_invoice_id` VARCHAR(255) DEFAULT NULL,
+  `stripe_payment_intent_id` VARCHAR(255) DEFAULT NULL,
+  `stripe_checkout_session_id` VARCHAR(255) DEFAULT NULL,
+  `amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `currency` VARCHAR(10) NOT NULL DEFAULT 'usd',
+  `payment_type` ENUM('subscription', 'upgrade', 'recharge') NOT NULL DEFAULT 'subscription',
+  `status` ENUM('paid', 'failed', 'pending') NOT NULL DEFAULT 'paid',
+  `paid_at` DATETIME DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_plan_payment_invoice` (`stripe_invoice_id`),
+  KEY `idx_plan_payments_user` (`user_id`),
+  KEY `idx_plan_payments_sub` (`user_subscription_id`),
+  CONSTRAINT `fk_plan_payments_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_plan_payments_sub` FOREIGN KEY (`user_subscription_id`) REFERENCES `user_subscriptions` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 SET FOREIGN_KEY_CHECKS = 1;

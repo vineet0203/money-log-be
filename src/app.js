@@ -14,6 +14,8 @@ const dashboardRoutes = require('./routes/dashboardRoutes');
 
 const plaidRoutes = require('./routes/plaidRoutes');
 const webhookRoutes = require('./routes/webhookRoutes');
+const billingRoutes = require('./routes/billingRoutes');
+const billingController = require('./controllers/billingController');
 const devRoutes = require('./routes/devRoutes');
 const morgan = require('morgan');
 
@@ -41,6 +43,10 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
+
+// Stripe webhook must receive raw body before express.json()
+app.post('/api/webhook/stripe', express.raw({ type: 'application/json' }), billingController.handleStripeWebhook);
+
 app.use(express.json());
 app.use(cookieParser());
 app.use(morgan('dev'));
@@ -57,6 +63,7 @@ app.use('/api/dashboard', dashboardRoutes);
 
 app.use('/api/plaid', plaidRoutes);
 app.use('/api/webhook', webhookRoutes);
+app.use('/api/billing', billingRoutes);
 app.use('/api/dev', devRoutes);
 
 // POS Autonomous Subsystem

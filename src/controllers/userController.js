@@ -1,5 +1,6 @@
 const { pool } = require('../config/db');
 const { getRelativeKey, deleteFile, buildPublicUrl } = require('../services/storageService');
+const { getUserSubscriptionRecord, isSubscriptionCurrentlyActive } = require('../middleware/planMiddleware');
 
 exports.getProfile = async (req, res) => {
   try {
@@ -12,9 +13,29 @@ exports.getProfile = async (req, res) => {
       return res.status(401).json({ error: 'Unauthorized: User not found' });
     }
 
+    const sub = await getUserSubscriptionRecord(req.user.id);
+    const isPlanActive = isSubscriptionCurrentlyActive(sub);
+
     res.json({
       ...rows[0],
-      profile_image_url: buildPublicUrl(req, rows[0].profile_image_url)
+      profile_image_url: buildPublicUrl(req, rows[0].profile_image_url),
+      subscription: sub.has_selected_plan
+        ? {
+            has_selected_plan: true,
+            plan_id: isPlanActive ? sub.plan_id : 'free',
+            billing_interval: sub.billing_interval,
+            status: sub.status,
+            current_period_end: sub.current_period_end,
+            cancel_at_period_end: Boolean(sub.cancel_at_period_end),
+          }
+        : {
+            has_selected_plan: false,
+            plan_id: null,
+            billing_interval: null,
+            status: null,
+            current_period_end: null,
+            cancel_at_period_end: false,
+          },
     });
   } catch (error) {
     console.error('Error fetching user profile:', error);
