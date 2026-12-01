@@ -2,11 +2,13 @@ const express = require('express');
 const router = express.Router();
 const subscriptionController = require('../controllers/subscriptionController');
 const { verifyToken } = require('../middleware/authMiddleware');
+const { requireMinPlan } = require('../middleware/planMiddleware');
 const { getUploadMiddleware } = require('../services/storageService');
 
 const upload = getUploadMiddleware('receipts', 5);
 
 router.use(verifyToken);
+router.use(requireMinPlan('personal-pro'));
 
 router.get('/', subscriptionController.getSubscriptions);
 router.get('/stats', subscriptionController.getSubscriptionStats);

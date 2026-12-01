@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const billerController = require('../controllers/billerController');
 const { verifyToken } = require('../middleware/authMiddleware');
+const { requireMinPlan } = require('../middleware/planMiddleware');
 const validate = require('../middleware/validate');
 const { getUploadMiddleware } = require('../services/storageService');
 const {
@@ -13,6 +14,7 @@ const {
 const upload = getUploadMiddleware('receipts', 5);
 
 router.use(verifyToken);
+router.use(requireMinPlan('personal-pro'));
 
 router.get('/', billerController.getBillers);
 router.get('/:id', validate(billerIdParamSchema), billerController.getBillerDetails);
