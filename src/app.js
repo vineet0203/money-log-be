@@ -26,10 +26,21 @@ const app = express();
 // Trust the first proxy to allow express-rate-limit to read X-Forwarded-For
 app.set('trust proxy', 1);
 
-const allowedOrigins = (process.env.CORS_ORIGINS || process.env.FRONTEND_URL || 'http://localhost:3000')
-  .split(',')
-  .map((origin) => origin.trim().replace(/\/$/, ''))
-  .filter(Boolean);
+const rawOrigins = [
+  process.env.CORS_ORIGINS,
+  process.env.FRONTEND_URL,
+]
+  .filter(Boolean)
+  .join(',');
+
+const allowedOrigins = Array.from(
+  new Set(
+    (rawOrigins || 'http://localhost:3000')
+      .split(',')
+      .map((origin) => origin.trim().replace(/\/$/, ''))
+      .filter(Boolean)
+  )
+);
 
 const corsOptions = {
   origin: (origin, callback) => {
@@ -39,12 +50,17 @@ const corsOptions = {
     if (allowedOrigins.includes('*') || allowedOrigins.includes(normalizedOrigin)) {
       return callback(null, true);
     }
-    return callback(new Error(`Not allowed by CORS: ${origin}`));
+    console.warn(`[CORS] Blocked origin: ${origin} | Allowed: ${allowedOrigins.join(', ')}`);
+    return callback(null, false);
   },
   credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+  optionsSuccessStatus: 204,
 };
 
 app.use(cors(corsOptions));
+app.options('/{*splat}', cors(corsOptions));
 
 // Stripe webhook must receive raw body before express.json()
 app.post('/api/webhook/stripe', express.raw({ type: 'application/json' }), billingController.handleStripeWebhook);
