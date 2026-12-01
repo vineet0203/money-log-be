@@ -16,6 +16,7 @@ const dashboardRoutes = require('./routes/dashboardRoutes');
 const plaidRoutes = require('./routes/plaidRoutes');
 const webhookRoutes = require('./routes/webhookRoutes');
 const devRoutes = require('./routes/devRoutes');
+const inquiryRoutes = require('./routes/inquiryRoutes');
 const morgan = require('morgan');
 
 const app = express();
@@ -60,6 +61,7 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/plaid', plaidRoutes);
 app.use('/api/webhook', webhookRoutes);
 app.use('/api/dev', devRoutes);
+app.use('/api/inquiries', inquiryRoutes);
 
 // POS Autonomous Subsystem
 const posRoutes = require('./routes/pos');

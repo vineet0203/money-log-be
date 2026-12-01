@@ -78,7 +78,7 @@ async function resetDatabase(options = {}) {
           if (existingSettings.length === 0) {
             await connection.query(
               `INSERT INTO pos_settings (user_id, store_name, tagline, upi_id, default_tax_rate, currency_symbol, currency_code, paper_width)
-               VALUES (?, 'MoneyLog Store', 'Artisan Store & Roastery', 'moneylogpos@okaxis', 8.00, '$', 'USD', '80mm')`,
+               VALUES (?, 'moneylog Store', 'Artisan Store & Roastery', 'moneylogpos@okaxis', 8.00, '$', 'USD', '80mm')`,
               [user.id]
             );
           }

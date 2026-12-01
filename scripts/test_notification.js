@@ -90,7 +90,7 @@ async function notifyUserTest(user) {
     console.error(`  ✗ [IN-APP]  Failed to create system notification:`, err.message);
   }
 
-  const notificationBody = `MoneyLog Test: Manual notification sent at ${timestampStr} to verify your alert channels.`;
+  const notificationBody = `moneylog Test: Manual notification sent at ${timestampStr} to verify your alert channels.`;
 
   // 2. Email Channel
   if (user.global_email_enabled) {
@@ -110,7 +110,7 @@ async function notifyUserTest(user) {
           </table>
 
           <h1 style="margin: 0 0 16px; font-size: 22px; font-weight: 700; color: #0F172A; letter-spacing: -0.3px;">
-            Money Log Alert Test
+            moneylog Alert Test
           </h1>
 
           <p style="margin: 0 0 16px; font-size: 15px; line-height: 1.6; color: #475569;">
@@ -118,7 +118,7 @@ async function notifyUserTest(user) {
           </p>
 
           <p style="margin: 0 0 24px; font-size: 15px; line-height: 1.6; color: #475569;">
-            This is an automated test notification generated from the admin console to verify that your email delivery channel is functioning correctly with the Money Log web theme.
+            This is an automated test notification generated from the admin console to verify that your email delivery channel is functioning correctly with the moneylog web theme.
           </p>
 
           <!-- Details Box -->
@@ -142,11 +142,11 @@ async function notifyUserTest(user) {
           </p>
         `;
         const html = renderBaseLayout({
-          title: '🔔 MoneyLog Test Notification',
+          title: '🔔 moneylog Test Notification',
           content: emailContent,
           previewText: `Test notification generated at ${timestampStr}`,
         });
-        await sendEmail(user.email, '🔔 MoneyLog Test Notification', notificationBody, html);
+        await sendEmail(user.email, '🔔 moneylog Test Notification', notificationBody, html);
         console.log(`  ✓ [EMAIL]   Test email sent successfully to ${user.email}`);
         results.email = 'sent';
       } catch (err) {
@@ -167,7 +167,7 @@ async function notifyUserTest(user) {
     if (user.phone_number) {
       try {
         console.log(`  ... [SMS]    Sending test SMS to ${user.phone_number}...`);
-        await sendSMS(user.phone_number, `[MoneyLog Test] ${notificationBody}`);
+        await sendSMS(user.phone_number, `[moneylog Test] ${notificationBody}`);
         console.log(`  ✓ [SMS]     Test SMS sent successfully to ${user.phone_number}`);
         results.sms = 'sent';
       } catch (err) {
@@ -200,7 +200,7 @@ async function notifyUserTest(user) {
         const messages = validTokens.map((to) => ({
           to,
           sound: 'default',
-          title: '🔔 MoneyLog Test Notification',
+          title: '🔔 moneylog Test Notification',
           body: notificationBody,
           data: { type: 'test', userId: user.id },
         }));
@@ -374,7 +374,7 @@ async function notifyUserReal(user, options = {}) {
     if (smsEnabled) {
       if (user.phone_number) {
         try {
-          await sendSMS(user.phone_number, `[MoneyLog Reminder] ${message}`);
+          await sendSMS(user.phone_number, `[moneylog Reminder] ${message}`);
           console.log(`    ✓ [SMS]     Reminder SMS sent to ${user.phone_number}`);
         } catch (e) {
           console.error(`    ✗ [SMS]     Failed to send SMS to ${user.phone_number}:`, e.message);
@@ -435,7 +435,7 @@ async function run() {
   const { userId, isReal, isForce, isAll } = parseCliArgs();
 
   console.log(`\n========================================================`);
-  console.log(`🔔 MoneyLog Notification Manager`);
+  console.log(`🔔 moneylog Notification Manager`);
   console.log(`Mode: ${isReal ? 'REAL REMINDERS (Database Subscriptions)' : 'TEST (Channel Verification)'}`);
   if (isReal) {
     console.log(`Guard: 10 AM time restriction BYPASSED`);
