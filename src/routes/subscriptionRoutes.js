@@ -2,6 +2,9 @@ const express = require('express');
 const router = express.Router();
 const subscriptionController = require('../controllers/subscriptionController');
 const { verifyToken } = require('../middleware/authMiddleware');
+const { getUploadMiddleware } = require('../services/storageService');
+
+const upload = getUploadMiddleware('receipts', 5);
 
 router.use(verifyToken);
 
@@ -16,7 +19,7 @@ router.post('/catch-up/bulk', subscriptionController.bulkProcessCatchUp);
 router.post('/', subscriptionController.addSubscription);
 
 router.get('/:id/occurrences', subscriptionController.getOccurrences);
-router.post('/:id/occurrences/:occId/pay', subscriptionController.payOccurrence);
+router.post('/:id/occurrences/:occId/pay', upload.single('receipt'), subscriptionController.payOccurrence);
 router.post('/:id/occurrences/:occId/skip', subscriptionController.skipOccurrence);
 router.post('/:id/occurrences/:occId/unskip', subscriptionController.unskipOccurrence);
 router.put('/:id', subscriptionController.updateSubscription);
