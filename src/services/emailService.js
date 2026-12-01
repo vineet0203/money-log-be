@@ -20,7 +20,7 @@ const smtpSecure =
 const smtpUser = process.env.SMTP_USER;
 const smtpPass = process.env.SMTP_PASS;
 // Rackspace requires the FROM address to match or be an alias of the authenticated mailbox
-const defaultFrom = process.env.EMAIL_FROM || (smtpUser ? `Money Log <${smtpUser}>` : 'Money Log <no-reply@moneylog.com>');
+const defaultFrom = process.env.EMAIL_FROM || (smtpUser ? `moneylog <${smtpUser}>` : 'moneylog <no-reply@moneylog.com>');
 
 let transporter = null;
 

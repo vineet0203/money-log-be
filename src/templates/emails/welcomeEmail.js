@@ -14,12 +14,12 @@ function renderWelcomeEmail({
   loginUrl = `${process.env.FRONTEND_URL || 'https://moneylog.com'}/login`,
 }) {
   const recipientName = name ? name.trim() : 'there';
-  const subject = 'Welcome to Money Log! 🎉';
-  const previewText = `Your Money Log account is ready. Start tracking your finances today.`;
+  const subject = 'Welcome to moneylog! 🎉';
+  const previewText = `Your moneylog account is ready. Start tracking your finances today.`;
 
   const content = `
     <h1 style="margin: 0 0 16px; font-size: 22px; font-weight: 700; color: #0F172A; letter-spacing: -0.3px;">
-      Welcome to Money Log! 🎉
+      Welcome to moneylog! 🎉
     </h1>
 
     <p style="margin: 0 0 16px; font-size: 15px; line-height: 1.6; color: #475569;">
@@ -27,7 +27,7 @@ function renderWelcomeEmail({
     </p>
 
     <p style="margin: 0 0 20px; font-size: 15px; line-height: 1.6; color: #475569;">
-      We're thrilled to welcome you to Money Log. Your account is active and ready to help you track money, manage life, and build lasting wealth.
+      We're thrilled to welcome you to moneylog. Your account is active and ready to help you track money, manage life, and build lasting wealth.
     </p>
 
     <div style="background-color: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 20px 24px; margin: 24px 0;">
@@ -47,7 +47,7 @@ function renderWelcomeEmail({
       <tr>
         <td align="center">
           <a class="btn-action" href="${loginUrl}" target="_blank" style="display: inline-block; background-color: #159A1D; color: #FFFFFF; font-size: 15px; font-weight: 600; text-decoration: none; padding: 14px 36px; border-radius: 12px; box-shadow: 0 4px 14px rgba(21, 154, 29, 0.35); text-align: center;">
-            Open Money Log Dashboard
+            Open moneylog Dashboard
           </a>
         </td>
       </tr>
@@ -56,7 +56,7 @@ function renderWelcomeEmail({
 
   const html = renderBaseLayout({ title: subject, content, previewText });
 
-  const text = `Hi ${recipientName},\n\nWelcome to Money Log!\n\nAccess your dashboard:\n${loginUrl}\n\nThank you for choosing Money Log!`;
+  const text = `Hi ${recipientName},\n\nWelcome to moneylog!\n\nAccess your dashboard:\n${loginUrl}\n\nThank you for choosing moneylog!`;
 
   return { subject, html, text };
 }

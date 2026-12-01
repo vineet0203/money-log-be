@@ -10,7 +10,7 @@ const { renderBaseLayout } = require('./baseLayout');
  */
 function renderVerifyEmail({ name, code, expiresInMinutes = 10 }) {
   const recipientName = name ? name.trim() : 'there';
-  const subject = `${code} is your Money Log verification code`;
+  const subject = `${code} is your moneylog verification code`;
   const previewText = `Your 6-digit email verification code is ${code}. Valid for ${expiresInMinutes} minutes.`;
 
   const content = `
@@ -23,7 +23,7 @@ function renderVerifyEmail({ name, code, expiresInMinutes = 10 }) {
     </p>
 
     <p style="margin: 0 0 24px; font-size: 15px; line-height: 1.6; color: #475569;">
-      Thank you for signing up for Money Log! To complete your registration and activate your account, please enter the 6-digit verification code below:
+      Thank you for signing up for moneylog! To complete your registration and activate your account, please enter the 6-digit verification code below:
     </p>
 
     <!-- 6-digit OTP Block -->
@@ -42,18 +42,18 @@ function renderVerifyEmail({ name, code, expiresInMinutes = 10 }) {
     <!-- Security note -->
     <div style="background-color: #F8FAFC; border-radius: 10px; border: 1px solid #E2E8F0; padding: 14px 18px; margin: 24px 0;">
       <p style="margin: 0; font-size: 13px; color: #64748B; line-height: 1.5;">
-        🔒 Never share this code with anyone. Money Log support representatives will never ask you for your verification code.
+        🔒 Never share this code with anyone. moneylog support representatives will never ask you for your verification code.
       </p>
     </div>
 
     <p style="margin: 0; font-size: 13px; color: #94A3B8; line-height: 1.5; border-top: 1px solid #F1F5F9; padding-top: 20px;">
-      If you did not create an account with Money Log, you can safely ignore this email.
+      If you did not create an account with moneylog, you can safely ignore this email.
     </p>
   `;
 
   const html = renderBaseLayout({ title: subject, content, previewText });
 
-  const text = `Hi ${recipientName},\n\nYour 6-digit verification code for Money Log is: ${code}\n\nThis code will expire in ${expiresInMinutes} minutes.\n\nNever share this code with anyone.\nIf you did not sign up for Money Log, please ignore this email.`;
+  const text = `Hi ${recipientName},\n\nYour 6-digit verification code for moneylog is: ${code}\n\nThis code will expire in ${expiresInMinutes} minutes.\n\nNever share this code with anyone.\nIf you did not sign up for moneylog, please ignore this email.`;
 
   return { subject, html, text };
 }

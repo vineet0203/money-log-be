@@ -53,7 +53,7 @@ function formatSettingsResponse(row) {
     userId: row.user_id,
 
     // Store Branding
-    storeName: row.store_name || 'MoneyLog Store',
+    storeName: row.store_name || 'moneylog Store',
     storeTagline: row.tagline || '',
     storeLogoUrl: row.store_logo_url || '',
     storeLogoInitial: row.store_logo_initial || (row.store_name ? row.store_name.charAt(0).toUpperCase() : 'M'),
@@ -123,7 +123,7 @@ exports.getSettings = async (req, res) => {
           user_id, store_name, tagline, upi_id, default_tax_rate, taxes, 
           currency_symbol, currency_code, is_tax_inclusive, paper_width,
           show_tax_breakdown, show_cashier_name, show_customer_info, show_upi_qr_on_receipt
-        ) VALUES (?, 'MoneyLog Store', 'Artisan Store & Roastery', 'pos@okaxis', 8.00, ?, '$', 'USD', 0, '80mm', 1, 1, 1, 1)`,
+        ) VALUES (?, 'moneylog Store', 'Artisan Store & Roastery', 'pos@okaxis', 8.00, ?, '$', 'USD', 0, '80mm', 1, 1, 1, 1)`,
         [userId, defaultTaxesJson]
       );
 
@@ -194,7 +194,7 @@ exports.updateSettings = async (req, res) => {
         )`,
         [
           userId,
-          validated.storeName || 'MoneyLog Store',
+          validated.storeName || 'moneylog Store',
           validated.storeTagline || null,
           validated.storeLogoUrl || null,
           validated.storeLogoInitial || 'M',

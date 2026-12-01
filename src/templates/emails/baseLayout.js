@@ -1,5 +1,5 @@
 /**
- * Base email layout matching the Money Log web theme (Clean, Modern Light Theme)
+ * Base email layout matching the moneylog web theme (Clean, Modern Light Theme)
  * Compatible with Gmail, Apple Mail, Outlook, Yahoo, and mobile email clients.
  */
 function renderBaseLayout({ title, content, previewText = '' }) {
@@ -53,7 +53,7 @@ function renderBaseLayout({ title, content, previewText = '' }) {
                       <a href="${webUrl}" target="_blank" style="display: inline-block; text-decoration: none;">
                         <img 
                           src="${logoUrl}" 
-                          alt="Money Log" 
+                          alt="moneylog" 
                           width="170" 
                           height="38" 
                           style="display: block; width: 170px; height: auto; max-height: 42px; border: 0; outline: none; margin: 0 auto;"
@@ -76,10 +76,10 @@ function renderBaseLayout({ title, content, previewText = '' }) {
             <tr>
               <td class="email-footer" style="padding: 24px 40px; background-color: #F8FAFC; text-align: center; border-top: 1px solid #F1F5F9;">
                 <p style="margin: 0 0 8px; font-size: 12px; color: #64748B; line-height: 1.5; font-weight: 500;">
-                  © ${currentYear} Money Log. Track Money, Manage Life, Build Wealth.
+                  © ${currentYear} moneylog. Track Money, Manage Life, Build Wealth.
                 </p>
                 <p style="margin: 0; font-size: 11px; color: #94A3B8; line-height: 1.4;">
-                  This is an automated operational notification regarding your Money Log account.
+                  This is an automated operational notification regarding your moneylog account.
                 </p>
               </td>
             </tr>

@@ -11,8 +11,8 @@ const { renderBaseLayout } = require('./baseLayout');
  */
 function renderPasswordChangedAlert({ name, ipAddress, userAgent, timestamp }) {
   const recipientName = name ? name.trim() : 'there';
-  const subject = 'Security Alert: Your Money Log Password Was Changed';
-  const previewText = `Your Money Log account password was recently updated. All other active sessions have been revoked.`;
+  const subject = 'Security Alert: Your moneylog Password Was Changed';
+  const previewText = `Your moneylog account password was recently updated. All other active sessions have been revoked.`;
   const formattedTime = timestamp || new Date().toUTCString();
 
   const content = `
@@ -36,7 +36,7 @@ function renderPasswordChangedAlert({ name, ipAddress, userAgent, timestamp }) {
     </p>
 
     <p style="margin: 0 0 20px; font-size: 15px; line-height: 1.6; color: #475569;">
-      The password for your Money Log account was successfully updated.
+      The password for your moneylog account was successfully updated.
     </p>
 
     <!-- Event details table -->
@@ -72,7 +72,7 @@ function renderPasswordChangedAlert({ name, ipAddress, userAgent, timestamp }) {
 
   const html = renderBaseLayout({ title: subject, content, previewText });
 
-  const text = `Hi ${recipientName},\n\nThe password for your Money Log account was successfully updated on ${formattedTime}.\n${ipAddress ? `IP: ${ipAddress}\n` : ''}\nAll other active sessions have been automatically logged out.\n\nIf you did not make this change, please contact Money Log support immediately.`;
+  const text = `Hi ${recipientName},\n\nThe password for your moneylog account was successfully updated on ${formattedTime}.\n${ipAddress ? `IP: ${ipAddress}\n` : ''}\nAll other active sessions have been automatically logged out.\n\nIf you did not make this change, please contact moneylog support immediately.`;
 
   return { subject, html, text };
 }

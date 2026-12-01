@@ -187,7 +187,7 @@ exports.createOrder = async (req, res) => {
 
     const configSnapshot = {
       order_id: orderId,
-      store_name: reqCfg.storeName || curSettings.store_name || 'MONEY LOG POS',
+      store_name: reqCfg.storeName || curSettings.store_name || 'moneylog POS',
       store_logo_url: reqCfg.storeLogoUrl !== undefined ? reqCfg.storeLogoUrl : curSettings.store_logo_url,
       store_logo_initial: reqCfg.storeLogoInitial || curSettings.store_logo_initial || 'M',
       store_tagline: reqCfg.storeTagline !== undefined ? reqCfg.storeTagline : curSettings.tagline,
