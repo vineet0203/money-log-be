@@ -11,8 +11,8 @@ const { renderBaseLayout } = require('./baseLayout');
  */
 function renderForgotPassword({ name, resetUrl, code, expiresInMinutes = 15 }) {
   const recipientName = name ? name.trim() : 'there';
-  const subject = 'Reset Your Money Log Password';
-  const previewText = `Instructions to reset your Money Log password. Valid for ${expiresInMinutes} minutes.`;
+  const subject = 'Reset Your moneylog Password';
+  const previewText = `Instructions to reset your moneylog password. Valid for ${expiresInMinutes} minutes.`;
 
   const content = `
     <h1 style="margin: 0 0 16px; font-size: 22px; font-weight: 700; color: #0F172A; letter-spacing: -0.3px;">
@@ -24,7 +24,7 @@ function renderForgotPassword({ name, resetUrl, code, expiresInMinutes = 15 }) {
     </p>
 
     <p style="margin: 0 0 24px; font-size: 15px; line-height: 1.6; color: #475569;">
-      We received a request to reset the password for your Money Log account. Click the button below to choose a new password:
+      We received a request to reset the password for your moneylog account. Click the button below to choose a new password:
     </p>
 
     <!-- Action Button -->
@@ -72,7 +72,7 @@ function renderForgotPassword({ name, resetUrl, code, expiresInMinutes = 15 }) {
 
   const html = renderBaseLayout({ title: subject, content, previewText });
 
-  const text = `Hi ${recipientName},\n\nWe received a request to reset your Money Log password.\n\nReset your password here:\n${resetUrl}\n\n${code ? `Reset Code: ${code}\n\n` : ''}This link will expire in ${expiresInMinutes} minutes.\n\nIf you did not request this change, you can safely ignore this email.`;
+  const text = `Hi ${recipientName},\n\nWe received a request to reset your moneylog password.\n\nReset your password here:\n${resetUrl}\n\n${code ? `Reset Code: ${code}\n\n` : ''}This link will expire in ${expiresInMinutes} minutes.\n\nIf you did not request this change, you can safely ignore this email.`;
 
   return { subject, html, text };
 }

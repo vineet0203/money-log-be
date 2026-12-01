@@ -33,7 +33,7 @@ exports.createLinkToken = async (req, res) => {
       user: {
         client_user_id: req.user ? req.user.id.toString() : "guest",
       },
-      client_name: "Money Log",
+      client_name: "moneylog",
       country_codes: PLAID_COUNTRY_CODES,
       language: "en",
       webhook: process.env.PLAID_WEBHOOK_URL,

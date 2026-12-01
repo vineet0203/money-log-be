@@ -4,6 +4,10 @@ const { renderForgotPassword } = require('./forgotPassword');
 const { renderNotificationAlert } = require('./notificationAlert');
 const { renderPasswordChangedAlert } = require('./passwordChangedAlert');
 const { renderWelcomeEmail } = require('./welcomeEmail');
+const {
+  renderInquiryAdminEmail,
+  renderInquiryConfirmationEmail,
+} = require('./demoRequestEmails');
 
 module.exports = {
   renderBaseLayout,
@@ -12,4 +16,6 @@ module.exports = {
   renderNotificationAlert,
   renderPasswordChangedAlert,
   renderWelcomeEmail,
+  renderInquiryAdminEmail,
+  renderInquiryConfirmationEmail,
 };

@@ -18,6 +18,7 @@ const webhookRoutes = require('./routes/webhookRoutes');
 const billingRoutes = require('./routes/billingRoutes');
 const billingController = require('./controllers/billingController');
 const devRoutes = require('./routes/devRoutes');
+const inquiryRoutes = require('./routes/inquiryRoutes');
 const morgan = require('morgan');
 
 const app = express();
@@ -67,6 +68,7 @@ app.use('/api/plaid', plaidRoutes);
 app.use('/api/webhook', webhookRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/dev', devRoutes);
+app.use('/api/inquiries', inquiryRoutes);
 
 // POS Autonomous Subsystem
 const posRoutes = require('./routes/pos');

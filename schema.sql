@@ -1,5 +1,5 @@
 -- ========================================================
--- MONEY LOG UNIFIED DATABASE SCHEMA
+-- moneylog UNIFIED DATABASE SCHEMA
 -- Single Source of Truth for Personal Finance & POS Subsystems
 -- Total Tables: 34
 -- ========================================================
@@ -451,7 +451,7 @@ DROP TABLE IF EXISTS `pos_settings`;
 CREATE TABLE `pos_settings` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `user_id` INT NOT NULL,
-  `store_name` VARCHAR(150) NOT NULL DEFAULT 'MoneyLog Store',
+  `store_name` VARCHAR(150) NOT NULL DEFAULT 'moneylog Store',
   `tagline` VARCHAR(255) DEFAULT 'Artisan Store & Roastery',
   `store_phone` VARCHAR(30) DEFAULT NULL,
   `store_email` VARCHAR(150) DEFAULT NULL,
@@ -553,7 +553,7 @@ DROP TABLE IF EXISTS `pos_order_receipt_configs`;
 CREATE TABLE `pos_order_receipt_configs` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `order_id` BIGINT UNSIGNED NOT NULL,
-  `store_name` VARCHAR(150) NOT NULL DEFAULT 'MONEY LOG POS',
+  `store_name` VARCHAR(150) NOT NULL DEFAULT 'moneylog POS',
   `store_logo_url` TEXT DEFAULT NULL,
   `store_logo_initial` VARCHAR(10) DEFAULT 'M',
   `store_tagline` VARCHAR(255) DEFAULT NULL,
@@ -870,6 +870,27 @@ CREATE TABLE `billers` (
   KEY `idx_billers_category` (`category_id`),
   CONSTRAINT `fk_billers_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_billers_category` FOREIGN KEY (`category_id`) REFERENCES `categories` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+DROP TABLE IF EXISTS `inquiries`;
+CREATE TABLE `inquiries` (
+  `id` INT NOT NULL AUTO_INCREMENT,
+  `type` VARCHAR(50) NOT NULL DEFAULT 'request_demo',
+  `first_name` VARCHAR(100) NOT NULL,
+  `last_name` VARCHAR(100) NOT NULL,
+  `email` VARCHAR(255) NOT NULL,
+  `mobile_number` VARCHAR(30) DEFAULT NULL,
+  `schedule_date` DATE DEFAULT NULL,
+  `schedule_time` VARCHAR(30) DEFAULT NULL,
+  `address` TEXT DEFAULT NULL,
+  `message` TEXT DEFAULT NULL,
+  `status` ENUM('new', 'contacted', 'scheduled', 'closed') NOT NULL DEFAULT 'new',
+  `created_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_inquiries_type` (`type`),
+  KEY `idx_inquiries_email` (`email`),
+  KEY `idx_inquiries_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;

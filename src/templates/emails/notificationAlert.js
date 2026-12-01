@@ -12,7 +12,7 @@ const { renderBaseLayout } = require('./baseLayout');
  * @param {'expense'|'income'|'warning'|'info'} [params.alertType='expense']
  * @param {string} [params.description]
  * @param {string} [params.ctaUrl]
- * @param {string} [params.ctaText='View in Money Log']
+ * @param {string} [params.ctaText='View in moneylog']
  */
 function renderNotificationAlert({
   name,
@@ -23,7 +23,7 @@ function renderNotificationAlert({
   alertType = 'expense',
   description,
   ctaUrl = `${process.env.FRONTEND_URL || 'https://moneylog.com'}/subscriptions`,
-  ctaText = 'View in Money Log',
+  ctaText = 'View in moneylog',
 }) {
   const recipientName = name ? name.trim() : 'there';
   const isIncome = alertType === 'income';
@@ -131,7 +131,7 @@ function renderNotificationAlert({
 
   const html = renderBaseLayout({ title: subject, content, previewText });
 
-  const text = `Hi ${recipientName},\n\n${title}\nItem: ${itemName}\nAmount: ${formattedAmount}\n${dueDate ? `Date: ${dueDate}\n` : ''}\nView details in Money Log:\n${ctaUrl}\n\nThank you for using Money Log!`;
+  const text = `Hi ${recipientName},\n\n${title}\nItem: ${itemName}\nAmount: ${formattedAmount}\n${dueDate ? `Date: ${dueDate}\n` : ''}\nView details in moneylog:\n${ctaUrl}\n\nThank you for using moneylog!`;
 
   return { subject, html, text };
 }

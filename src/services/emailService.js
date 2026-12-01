@@ -5,6 +5,8 @@ const {
   renderNotificationAlert,
   renderPasswordChangedAlert,
   renderWelcomeEmail,
+  renderInquiryAdminEmail,
+  renderInquiryConfirmationEmail,
 } = require('../templates/emails');
 
 // Rackspace Email Standard Settings:
@@ -20,7 +22,7 @@ const smtpSecure =
 const smtpUser = process.env.SMTP_USER;
 const smtpPass = process.env.SMTP_PASS;
 // Rackspace requires the FROM address to match or be an alias of the authenticated mailbox
-const defaultFrom = process.env.EMAIL_FROM || (smtpUser ? `Money Log <${smtpUser}>` : 'Money Log <no-reply@moneylog.com>');
+const defaultFrom = process.env.EMAIL_FROM || (smtpUser ? `moneylog <${smtpUser}>` : 'moneylog <no-reply@moneylog.com>');
 
 let transporter = null;
 
@@ -161,6 +163,47 @@ async function sendWelcomeEmail({ to, name, loginUrl }) {
   return sendEmail(to, template.subject, template.text, template.html);
 }
 
+/**
+ * Sends Inquiry Admin Notification (to support@moneylog.com) and Requester Confirmation/Welcome Email
+ */
+async function sendInquiryEmails({
+  type = 'request_demo',
+  firstName,
+  lastName,
+  email,
+  mobileNumber,
+  scheduleDate,
+  scheduleTime,
+  address,
+  message,
+}) {
+  const supportEmail = process.env.SUPPORT_EMAIL || 'support@moneylog.com';
+  const adminTemplate = renderInquiryAdminEmail({
+    type,
+    firstName,
+    lastName,
+    email,
+    mobileNumber,
+    scheduleDate,
+    scheduleTime,
+    address,
+    message,
+  });
+  const userTemplate = renderInquiryConfirmationEmail({
+    type,
+    firstName,
+    scheduleDate,
+    scheduleTime,
+  });
+
+  const results = await Promise.allSettled([
+    sendEmail(supportEmail, adminTemplate.subject, adminTemplate.text, adminTemplate.html),
+    sendEmail(email, userTemplate.subject, userTemplate.text, userTemplate.html),
+  ]);
+
+  return results;
+}
+
 module.exports = {
   sendEmail,
   sendVerificationEmail,
@@ -168,4 +211,5 @@ module.exports = {
   sendNotificationAlertEmail,
   sendPasswordChangedAlert,
   sendWelcomeEmail,
+  sendInquiryEmails,
 };
