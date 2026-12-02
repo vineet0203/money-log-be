@@ -54,7 +54,7 @@ function buildLineItem(plan, interval) {
       currency: 'usd',
       product_data: {
         name: `moneylog - ${plan.name}`,
-        description: plan.tagline,
+        description: plan.checkoutDescription || plan.tagline,
       },
       unit_amount: unitAmount,
       recurring: {
@@ -239,6 +239,8 @@ exports.createCheckoutSession = async (req, res) => {
       billingInterval = 'monthly',
       paymentType = 'subscription',
       returnPath = '/select-plan',
+      uiMode = 'hosted',
+      returnUrl,
       successUrl,
       cancelUrl,
     } = req.body;
@@ -251,32 +253,30 @@ exports.createCheckoutSession = async (req, res) => {
     }
 
     const plan = getPlanConfig(planId);
+    const existing = await getUserSubscriptionRecord(req.user.id);
+    if (
+      paymentType === 'subscription' &&
+      existing?.stripe_subscription_id &&
+      ['active', 'trialing'].includes(existing.status)
+    ) {
+      return res.status(400).json({
+        error: 'You already have an active subscription. Manage or upgrade it from Billing.',
+      });
+    }
+
     const stripe = getStripeClient();
     const customerId = await ensureStripeCustomer(stripe, req.user);
     const frontendUrl = getPrimaryFrontendUrl();
-    const safeReturnPath = returnPath === '/profile' ? '/profile' : '/select-plan';
+    const safeReturnPath =
+      returnPath === '/profile' || returnPath === '/billing' ? returnPath : '/select-plan';
 
-    const session = await stripe.checkout.sessions.create({
+    const baseSessionParams = {
       customer: customerId,
       mode: 'subscription',
       currency: 'usd',
       adaptive_pricing: { enabled: false },
       allowed_payment_method_types: ['card', 'us_bank_account'],
-      branding_settings: {
-        display_name: 'moneylog',
-        button_color: '#159A1D',
-        border_style: 'rounded',
-        font_family: 'inter',
-        logo: {
-          type: 'url',
-          url: 'https://moneylog.com/logo/logo_text.png',
-        },
-      },
       line_items: [buildLineItem(plan, billingInterval)],
-      success_url:
-        successUrl ||
-        `${frontendUrl}${safeReturnPath}?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: cancelUrl || `${frontendUrl}${safeReturnPath}?canceled=1`,
       metadata: {
         userId: String(req.user.id),
         planId,
@@ -290,6 +290,39 @@ exports.createCheckoutSession = async (req, res) => {
           billingInterval,
         },
       },
+    };
+
+    if (uiMode === 'embedded') {
+      const session = await stripe.checkout.sessions.create({
+        ...baseSessionParams,
+        ui_mode: 'embedded_page',
+        return_url:
+          returnUrl ||
+          `${frontendUrl}${safeReturnPath}?session_id={CHECKOUT_SESSION_ID}`,
+      });
+
+      return res.status(200).json({
+        sessionId: session.id,
+        clientSecret: session.client_secret,
+      });
+    }
+
+    const session = await stripe.checkout.sessions.create({
+      ...baseSessionParams,
+      branding_settings: {
+        display_name: 'moneylog',
+        button_color: '#159A1D',
+        border_style: 'rounded',
+        font_family: 'inter',
+        logo: {
+          type: 'url',
+          url: 'https://moneylog.com/logo/logo_text.png',
+        },
+      },
+      success_url:
+        successUrl ||
+        `${frontendUrl}${safeReturnPath}?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: cancelUrl || `${frontendUrl}${safeReturnPath}?canceled=1`,
     });
 
     res.status(200).json({

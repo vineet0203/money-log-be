@@ -13,6 +13,8 @@ const PLANS = {
     id: 'personal-pro',
     name: 'Personal Pro',
     tagline: 'Everything you need for full financial control.',
+    checkoutDescription:
+      'Includes Bills & Payments Center, Biller & Vendor Manager, Subscriptions, Receipt Uploads, Reminders & Full Reports.',
     rank: 1,
     monthlyAmountCents: 999,
     yearlyAmountCents: 9588, // $7.99/mo billed yearly ($95.88/yr)
@@ -22,7 +24,9 @@ const PLANS = {
   'family-business': {
     id: 'family-business',
     name: 'Family & Business',
-    tagline: 'For teams, families, and growing businesses.',
+    tagline: 'For growing businesses, retail POS, and teams.',
+    checkoutDescription:
+      'Includes everything in Personal Pro plus Full POS Register, Products & Inventory, Returns & Refunds, Suppliers, Purchase Orders & POS Reports.',
     rank: 2,
     monthlyAmountCents: 1999,
     yearlyAmountCents: 19188, // $15.99/mo billed yearly ($191.88/yr)
