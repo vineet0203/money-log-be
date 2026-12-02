@@ -100,6 +100,7 @@ CREATE TABLE `categories` (
   `id` INT NOT NULL AUTO_INCREMENT,
   `user_id` INT NOT NULL,
   `name` VARCHAR(100) NOT NULL,
+  `type` ENUM('expense', 'income') NOT NULL DEFAULT 'expense',
   `icon_name` VARCHAR(100) DEFAULT NULL,
   `color` VARCHAR(20) DEFAULT NULL,
   `budget_limit` DECIMAL(10,2) DEFAULT NULL,
