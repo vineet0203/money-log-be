@@ -210,8 +210,8 @@ exports.signup = async (req, res) => {
     // Only email address is already registered
     if (isEmailTaken) {
       return res.status(409).json({
-        error: 'An account with this email address already exists. Email must be unique.',
-        message: 'An account with this email address already exists. Email must be unique.',
+        error: 'An account with this email address already exists. Please sign in instead.',
+        message: 'An account with this email address already exists. Please sign in instead.',
         conflict: 'email',
         fields: {
           email: 'This email address is already registered.',
@@ -540,14 +540,20 @@ exports.login = async (req, res) => {
     // 2. User not found -> execute dummy hash check to prevent timing attack
     if (rows.length === 0) {
       await bcrypt.compare(password, DUMMY_HASH);
-      return res.status(401).json({ error: 'Invalid email or password.' });
+      return res.status(404).json({
+        error: 'Email not found. No account is registered with this email address.',
+        code: 'EMAIL_NOT_FOUND',
+      });
     }
 
     const user = rows[0];
 
     // 3. Check if account is deleted or deactivated
     if (user.is_deleted === 1) {
-      return res.status(401).json({ error: 'Account no longer exists.' });
+      return res.status(404).json({
+        error: 'Email not found. This account no longer exists.',
+        code: 'ACCOUNT_DELETED',
+      });
     }
 
     if (user.is_active === 0) {
@@ -583,7 +589,10 @@ exports.login = async (req, res) => {
         });
       }
 
-      return res.status(401).json({ error: 'Invalid email or password.' });
+      return res.status(401).json({
+        error: 'Wrong credentials. Please check your email and password and try again.',
+        code: 'INVALID_CREDENTIALS',
+      });
     }
 
     // 6. Reset failed attempts on successful login
