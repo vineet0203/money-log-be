@@ -229,7 +229,11 @@ exports.getExchanges = async (req, res) => {
  */
 exports.checkReturnEligibility = async (req, res) => {
   const userId = req.user.id;
-  const orderId = req.params.orderId;
+  const orderId = parseInt(req.params.orderId, 10);
+
+  if (isNaN(orderId) || orderId <= 0) {
+    return res.status(400).json({ success: false, error: 'Invalid order ID' });
+  }
 
   try {
     const [orderRows] = await pool.query(
@@ -263,7 +267,7 @@ exports.checkReturnEligibility = async (req, res) => {
     const diffMs = now.getTime() - orderDate.getTime();
     const daysElapsed = Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
 
-    const isEligible = returnWindowDays > 0 && daysElapsed <= returnWindowDays && order.status !== 'refunded';
+    const isEligible = returnWindowDays > 0 && daysElapsed <= returnWindowDays && order.status !== 'refunded' && order.status !== 'voided';
     const daysRemaining = Math.max(0, returnWindowDays - daysElapsed);
 
     res.json({
@@ -279,7 +283,9 @@ exports.checkReturnEligibility = async (req, res) => {
         days_elapsed: daysElapsed,
         days_remaining: daysRemaining,
         is_eligible: isEligible,
-        policy_message: order.status === 'refunded'
+        policy_message: order.status === 'voided'
+          ? 'Voided orders cannot be returned or exchanged.'
+          : order.status === 'refunded'
           ? 'This order has already been fully refunded.'
           : returnWindowDays === 0
           ? 'Returns and exchanges are not allowed (No Returns policy).'
@@ -308,13 +314,13 @@ exports.createReturn = async (req, res) => {
     connection = await pool.getConnection();
     await connection.beginTransaction();
 
-    // 1. Fetch original order
+    // 1. Fetch & lock original order
     const [orderRows] = await connection.query(
       `SELECT o.id, o.order_number, o.order_date, o.customer_name, o.grand_total, o.status,
               cfg.return_window_days as cfg_return_window_days
        FROM pos_orders o
        LEFT JOIN pos_order_receipt_configs cfg ON cfg.order_id = o.id
-       WHERE o.id = ? AND o.user_id = ?`,
+       WHERE o.id = ? AND o.user_id = ? FOR UPDATE`,
       [validated.original_order_id, userId]
     );
 
@@ -325,9 +331,56 @@ exports.createReturn = async (req, res) => {
 
     const order = orderRows[0];
 
-    if (order.status === 'refunded') {
+    if (order.status === 'refunded' || order.status === 'voided') {
       await connection.rollback();
-      return res.status(400).json({ success: false, error: 'Order has already been fully refunded' });
+      return res.status(400).json({
+        success: false,
+        error: order.status === 'voided' ? 'Voided orders cannot be refunded' : 'Order has already been fully refunded',
+      });
+    }
+
+    // Verify cumulative refunds do not exceed original order total
+    const [refundSumRows] = await connection.query(
+      'SELECT COALESCE(SUM(refund_amount), 0) AS total_refunded FROM pos_returns WHERE original_order_id = ? AND user_id = ?',
+      [validated.original_order_id, userId]
+    );
+    const alreadyRefunded = Number(refundSumRows[0]?.total_refunded || 0);
+    const orderGrandTotal = Number(order.grand_total || 0);
+    if (alreadyRefunded + Number(validated.refund_amount) > orderGrandTotal + 0.01) {
+      await connection.rollback();
+      return res.status(400).json({
+        success: false,
+        error: `Refund amount exceeds remaining refundable balance ($${Math.max(0, orderGrandTotal - alreadyRefunded).toFixed(2)}).`,
+      });
+    }
+
+    // Verify returned variants belong to user and to the original order
+    if (Array.isArray(validated.returned_items) && validated.returned_items.length > 0) {
+      const [orderItemRows] = await connection.query(
+        `SELECT oi.variant_id, SUM(oi.quantity) AS purchased_qty
+         FROM pos_order_items oi
+         JOIN pos_product_variants pv ON pv.id = oi.variant_id AND pv.user_id = ?
+         WHERE oi.order_id = ?
+         GROUP BY oi.variant_id`,
+        [userId, validated.original_order_id]
+      );
+      const purchasedMap = new Map(orderItemRows.map((r) => [Number(r.variant_id), Number(r.purchased_qty)]));
+      for (const item of validated.returned_items) {
+        if (!purchasedMap.has(Number(item.variant_id))) {
+          await connection.rollback();
+          return res.status(400).json({
+            success: false,
+            error: 'One or more returned items do not belong to the original order or your store.',
+          });
+        }
+        if (Number(item.quantity) > purchasedMap.get(Number(item.variant_id))) {
+          await connection.rollback();
+          return res.status(400).json({
+            success: false,
+            error: 'Returned item quantity cannot exceed purchased quantity on the order.',
+          });
+        }
+      }
     }
 
     // 2. Enforce Return & Exchange window
@@ -401,7 +454,8 @@ exports.createReturn = async (req, res) => {
     }
 
     // 6. Update sales order status in pos_orders
-    const isFullRefund = Number(validated.refund_amount) >= Number(order.grand_total);
+    const cumulativeRefunded = alreadyRefunded + Number(validated.refund_amount);
+    const isFullRefund = cumulativeRefunded >= orderGrandTotal - 0.01;
     const newOrderStatus = isFullRefund ? 'refunded' : 'partially_refunded';
     await connection.query(
       `UPDATE pos_orders SET status = ? WHERE id = ? AND user_id = ?`,
@@ -451,13 +505,13 @@ exports.createExchange = async (req, res) => {
     connection = await pool.getConnection();
     await connection.beginTransaction();
 
-    // 1. Fetch original order
+    // 1. Fetch & lock original order
     const [orderRows] = await connection.query(
       `SELECT o.id, o.order_number, o.order_date, o.customer_name, o.grand_total, o.status,
               cfg.return_window_days as cfg_return_window_days
        FROM pos_orders o
        LEFT JOIN pos_order_receipt_configs cfg ON cfg.order_id = o.id
-       WHERE o.id = ? AND o.user_id = ?`,
+       WHERE o.id = ? AND o.user_id = ? FOR UPDATE`,
       [validated.original_order_id, userId]
     );
 
@@ -467,6 +521,54 @@ exports.createExchange = async (req, res) => {
     }
 
     const order = orderRows[0];
+
+    if (order.status === 'refunded' || order.status === 'voided') {
+      await connection.rollback();
+      return res.status(400).json({
+        success: false,
+        error: order.status === 'voided' ? 'Voided orders cannot be exchanged' : 'Fully refunded orders cannot be exchanged',
+      });
+    }
+
+    // Verify returned items belong to original order & store, and replacement variants belong to store
+    const [orderItemRows] = await connection.query(
+      `SELECT oi.variant_id, SUM(oi.quantity) AS purchased_qty
+       FROM pos_order_items oi
+       JOIN pos_product_variants pv ON pv.id = oi.variant_id AND pv.user_id = ?
+       WHERE oi.order_id = ?
+       GROUP BY oi.variant_id`,
+      [userId, validated.original_order_id]
+    );
+    const purchasedMap = new Map(orderItemRows.map((r) => [Number(r.variant_id), Number(r.purchased_qty)]));
+    for (const item of validated.returned_items) {
+      if (!purchasedMap.has(Number(item.variant_id))) {
+        await connection.rollback();
+        return res.status(400).json({
+          success: false,
+          error: 'Returned items must belong to the original order and your store.',
+        });
+      }
+      if (Number(item.quantity) > purchasedMap.get(Number(item.variant_id))) {
+        await connection.rollback();
+        return res.status(400).json({
+          success: false,
+          error: 'Returned item quantity cannot exceed purchased quantity on the order.',
+        });
+      }
+    }
+
+    const replacementVariantIds = [...new Set(validated.replacement_items.map((i) => i.variant_id))];
+    const [ownedReplacements] = await connection.query(
+      'SELECT id FROM pos_product_variants WHERE id IN (?) AND user_id = ?',
+      [replacementVariantIds, userId]
+    );
+    if (ownedReplacements.length !== replacementVariantIds.length) {
+      await connection.rollback();
+      return res.status(404).json({
+        success: false,
+        error: 'One or more replacement variants were not found or do not belong to your store.',
+      });
+    }
 
     // 2. Enforce Return & Exchange window
     let returnWindowDays = order.cfg_return_window_days;

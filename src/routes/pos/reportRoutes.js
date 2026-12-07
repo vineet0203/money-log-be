@@ -1,10 +1,22 @@
 const express = require('express');
 const router = express.Router();
+const { z } = require('zod');
 const { verifyToken } = require('../../middleware/authMiddleware');
+const validate = require('../../middleware/validate');
+const { optionalValidDateSchema } = require('../../validations/commonValidation');
 const posReportController = require('../../controllers/pos/posReportController');
+
+const posReportDateQuerySchema = z.object({
+  query: z.object({
+    dateRange: z.string().trim().max(30).optional(),
+    start_date: optionalValidDateSchema('start_date'),
+    end_date: optionalValidDateSchema('end_date'),
+  }),
+});
 
 // All POS report endpoints require authentication
 router.use(verifyToken);
+router.use(validate(posReportDateQuerySchema));
 
 // 1. Sales Summary (KPIs, Daily trend, Hourly velocity)
 router.get('/sales-summary', posReportController.getSalesSummary);

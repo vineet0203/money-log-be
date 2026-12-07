@@ -222,6 +222,9 @@ exports.getSeriesReport = async (req, res) => {
 
     const fromDate = new Date(from);
     const toDate = new Date(to);
+    if (isNaN(fromDate.getTime()) || isNaN(toDate.getTime())) {
+      return res.status(400).json({ error: 'Invalid date range provided' });
+    }
     const diffTime = Math.max(0, toDate.getTime() - fromDate.getTime());
     const diffDays = Math.max(1, Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1);
 
@@ -297,7 +300,7 @@ exports.getSeriesReport = async (req, res) => {
       }
     };
 
-    // Fill continuous series if daily and span <= 62 days
+    // Fill continuous series using UTC stepping to avoid DST/timezone drift
     let points = [];
     if (granularity === 'day' && diffDays <= 62) {
       const cur = new Date(from);
@@ -309,7 +312,7 @@ exports.getSeriesReport = async (req, res) => {
           label: formatLabel(p),
           amount: rowMap[p] !== undefined ? rowMap[p] : 0,
         });
-        cur.setDate(cur.getDate() + 1);
+        cur.setUTCDate(cur.getUTCDate() + 1);
       }
     } else {
       points = rows.map(r => ({
@@ -400,6 +403,9 @@ exports.getBreakdownReport = async (req, res) => {
 
     const fromD = new Date(from);
     const toD = new Date(to);
+    if (isNaN(fromD.getTime()) || isNaN(toD.getTime())) {
+      return res.status(400).json({ error: 'Invalid date range provided' });
+    }
     const diffTime = Math.max(0, toD.getTime() - fromD.getTime());
     const diffDays = Math.max(1, Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1);
 

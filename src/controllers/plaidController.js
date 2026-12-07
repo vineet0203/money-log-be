@@ -252,8 +252,7 @@ exports.removePlaidItem = async (req, res) => {
       console.warn("Could not remove item from Plaid:", plaidError.message);
     }
 
-    // Delete all accounts linked via this plaid item's external_ids
-    // First get account_ids from Plaid to know which accounts to delete
+    // Delete all accounts linked via this plaid item
     try {
       const accountsResponse = await plaidClient.accountsGet({
         access_token: plaidItem.access_token,
@@ -263,15 +262,24 @@ exports.removePlaidItem = async (req, res) => {
       );
       if (plaidAccountIds.length > 0) {
         await pool.query(
-          "DELETE FROM accounts WHERE user_id = ? AND provider = ? AND external_id IN (?)",
-          [req.user.id, "plaid", plaidAccountIds],
+          "DELETE FROM accounts WHERE user_id = ? AND provider = ? AND (item_id = ? OR external_id IN (?))",
+          [req.user.id, "plaid", plaidItem.item_id, plaidAccountIds],
+        );
+      } else {
+        await pool.query(
+          "DELETE FROM accounts WHERE user_id = ? AND provider = ? AND item_id = ?",
+          [req.user.id, "plaid", plaidItem.item_id],
         );
       }
     } catch (fetchError) {
-      // If we can't fetch from Plaid (e.g. token already invalid), delete by provider
+      // Fallback: if token is already invalid/revoked, remove local accounts tied to item_id
       console.warn(
-        "Could not fetch accounts from Plaid, deleting by provider:",
+        "Could not fetch accounts from Plaid, deleting local accounts by item_id:",
         fetchError.message,
+      );
+      await pool.query(
+        "DELETE FROM accounts WHERE user_id = ? AND provider = ? AND item_id = ?",
+        [req.user.id, "plaid", plaidItem.item_id],
       );
     }
 

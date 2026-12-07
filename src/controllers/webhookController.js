@@ -1,8 +1,82 @@
+const crypto = require("crypto");
+const jwt = require("jsonwebtoken");
+const { Configuration, PlaidApi, PlaidEnvironments } = require("plaid");
 const { pool } = require("../config/db");
 const { syncTransactionsForItem, syncLiabilitiesForItem } = require("../services/plaidServices");
 
+const plaidConfig = new Configuration({
+  basePath: PlaidEnvironments[process.env.PLAID_ENV || "sandbox"],
+  baseOptions: {
+    headers: {
+      "PLAID-CLIENT-ID": process.env.PLAID_CLIENT_ID,
+      "PLAID-SECRET": process.env.PLAID_SECRET,
+    },
+  },
+});
+const plaidClient = new PlaidApi(plaidConfig);
+const keyCache = new Map();
+
+/**
+ * Verifies Plaid webhook ES256 JWT signature (`Plaid-Verification`) and SHA-256 body hash.
+ */
+async function verifyPlaidWebhookSignature(req) {
+  const signedJwt = req.headers["plaid-verification"];
+
+  if (!signedJwt) {
+    if (process.env.NODE_ENV === "development" && process.env.ALLOW_UNSIGNED_PLAID_WEBHOOKS === "true") {
+      return true;
+    }
+    return false;
+  }
+
+  const decoded = jwt.decode(signedJwt, { complete: true });
+  const header = decoded?.header;
+  if (!header || header.alg !== "ES256" || !header.kid) {
+    return false;
+  }
+
+  let publicKey = keyCache.get(header.kid);
+  if (!publicKey) {
+    const keyRes = await plaidClient.webhookVerificationKeyGet({ key_id: header.kid });
+    const jwk = keyRes.data?.key;
+    if (!jwk || jwk.expired_at) {
+      return false;
+    }
+    publicKey = crypto.createPublicKey({ key: jwk, format: "jwk" });
+    keyCache.set(header.kid, publicKey);
+  }
+
+  const verifiedPayload = jwt.verify(signedJwt, publicKey, {
+    algorithms: ["ES256"],
+    maxAge: "5m",
+  });
+
+  if (!verifiedPayload?.request_body_sha256 || !req.rawBody) {
+    return false;
+  }
+
+  const computedHash = crypto
+    .createHash("sha256")
+    .update(req.rawBody)
+    .digest("hex");
+
+  const expectedBuf = Buffer.from(String(verifiedPayload.request_body_sha256), "utf8");
+  const computedBuf = Buffer.from(computedHash, "utf8");
+  return expectedBuf.length === computedBuf.length && crypto.timingSafeEqual(expectedBuf, computedBuf);
+}
+
 exports.handlePlaidWebhook = async (req, res) => {
-  const payload = req.body;
+  try {
+    const isVerified = await verifyPlaidWebhookSignature(req);
+    if (!isVerified) {
+      return res.status(401).json({ error: "Invalid or missing Plaid webhook signature" });
+    }
+  } catch (sigErr) {
+    console.error("Plaid webhook signature verification failed:", sigErr.message);
+    return res.status(401).json({ error: "Invalid Plaid webhook signature" });
+  }
+
+  const payload = req.body || {};
   const { webhook_type, webhook_code, item_id, asset_report_id } = payload;
 
   console.log("🔔 Plaid webhook:", webhook_type, webhook_code, item_id || asset_report_id);

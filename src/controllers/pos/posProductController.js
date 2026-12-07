@@ -62,14 +62,22 @@ exports.getProducts = async (req, res) => {
 
     // Category filter
     if (category_id && category_id !== 'all') {
+      const parsedCatId = parseInt(category_id, 10);
+      if (isNaN(parsedCatId) || parsedCatId <= 0) {
+        return res.status(400).json({ success: false, error: 'Invalid category_id filter' });
+      }
       whereConditions.push('p.category_id = ?');
-      whereParams.push(parseInt(category_id, 10));
+      whereParams.push(parsedCatId);
     }
 
     // Brand filter
     if (brand_id && brand_id !== 'all') {
+      const parsedBrandId = parseInt(brand_id, 10);
+      if (isNaN(parsedBrandId) || parsedBrandId <= 0) {
+        return res.status(400).json({ success: false, error: 'Invalid brand_id filter' });
+      }
       whereConditions.push('p.brand_id = ?');
-      whereParams.push(parseInt(brand_id, 10));
+      whereParams.push(parsedBrandId);
     }
 
     // Search filter across name, description, variant SKU, barcode, title
@@ -89,8 +97,32 @@ exports.getProducts = async (req, res) => {
 
     const whereClause = whereConditions.join(' AND ');
 
-    // 2. Count total matching products
-    const countSql = `
+    const stockHavingClause =
+      stock_status && stock_status !== 'all'
+        ? stock_status === 'out_of_stock'
+          ? 'HAVING total_stock <= 0'
+          : stock_status === 'low_stock'
+          ? 'HAVING total_stock > 0 AND total_stock <= min_stock_alert'
+          : stock_status === 'in_stock'
+          ? 'HAVING total_stock > min_stock_alert'
+          : ''
+        : '';
+
+    // 2. Count total matching products (honoring stock_status HAVING filter when active)
+    const countSql = stockHavingClause
+      ? `
+      SELECT COUNT(*) AS total FROM (
+        SELECT p.id,
+          COALESCE(SUM(v.stock_quantity), 0) AS total_stock,
+          COALESCE(MIN(v.min_stock_alert), 5) AS min_stock_alert
+        FROM pos_products p
+        LEFT JOIN pos_product_variants v ON v.product_id = p.id AND v.is_active = 1
+        WHERE ${whereClause}
+        GROUP BY p.id
+        ${stockHavingClause}
+      ) AS filtered_products
+    `
+      : `
       SELECT COUNT(DISTINCT p.id) AS total
       FROM pos_products p
       WHERE ${whereClause}
@@ -154,17 +186,7 @@ exports.getProducts = async (req, res) => {
       LEFT JOIN pos_product_variants v ON v.product_id = p.id AND v.is_active = 1
       WHERE ${whereClause}
       GROUP BY p.id
-      ${
-        stock_status && stock_status !== 'all'
-          ? stock_status === 'out_of_stock'
-            ? 'HAVING total_stock <= 0'
-            : stock_status === 'low_stock'
-            ? 'HAVING total_stock > 0 AND total_stock <= min_stock_alert'
-            : stock_status === 'in_stock'
-            ? 'HAVING total_stock > min_stock_alert'
-            : ''
-          : ''
-      }
+      ${stockHavingClause}
       ORDER BY ${orderColumn} ${direction}${orderColumn !== 'p.id' ? `, p.id ${direction}` : ''}
       LIMIT ? OFFSET ?
     `;
@@ -345,6 +367,28 @@ exports.createProduct = async (req, res) => {
 
     await connection.beginTransaction();
 
+    // Verify category_id and brand_id belong to authenticated user if specified
+    if (validated.category_id) {
+      const [catRows] = await connection.query(
+        'SELECT id FROM pos_categories WHERE id = ? AND user_id = ?',
+        [validated.category_id, userId]
+      );
+      if (catRows.length === 0) {
+        await connection.rollback();
+        return res.status(404).json({ success: false, error: 'POS category not found or unauthorized' });
+      }
+    }
+    if (validated.brand_id) {
+      const [brandRows] = await connection.query(
+        'SELECT id FROM pos_brands WHERE id = ? AND user_id = ?',
+        [validated.brand_id, userId]
+      );
+      if (brandRows.length === 0) {
+        await connection.rollback();
+        return res.status(404).json({ success: false, error: 'POS brand not found or unauthorized' });
+      }
+    }
+
     // 1. Insert product master
     const [productResult] = await connection.query(
       `INSERT INTO pos_products (
@@ -498,6 +542,28 @@ exports.updateProduct = async (req, res) => {
       return res.status(404).json({ success: false, error: 'Product not found' });
     }
 
+    // Verify category_id and brand_id belong to authenticated user if supplied
+    if (validated.category_id) {
+      const [catRows] = await connection.query(
+        'SELECT id FROM pos_categories WHERE id = ? AND user_id = ?',
+        [validated.category_id, userId]
+      );
+      if (catRows.length === 0) {
+        await connection.rollback();
+        return res.status(404).json({ success: false, error: 'POS category not found or unauthorized' });
+      }
+    }
+    if (validated.brand_id) {
+      const [brandRows] = await connection.query(
+        'SELECT id FROM pos_brands WHERE id = ? AND user_id = ?',
+        [validated.brand_id, userId]
+      );
+      if (brandRows.length === 0) {
+        await connection.rollback();
+        return res.status(404).json({ success: false, error: 'POS brand not found or unauthorized' });
+      }
+    }
+
     // 1. Update product details if provided
     const updateFields = [];
     const updateParams = [];
@@ -557,7 +623,7 @@ exports.updateProduct = async (req, res) => {
 
       for (let i = 0; i < validated.variants.length; i++) {
         const v = validated.variants[i];
-        const sku = v.sku?.trim() || generateSku(validated.name || 'PROD', i + 1);
+        const submittedSku = v.sku?.trim() || null;
         const barcode = v.barcode?.trim() || null;
         const title = v.title?.trim() || 'Default';
         const attributesJson = JSON.stringify(v.attributes || {});
@@ -570,15 +636,15 @@ exports.updateProduct = async (req, res) => {
         const isActive = v.is_active !== undefined ? (v.is_active ? 1 : 0) : 1;
 
         if (v.id) {
-          // Update existing variant
-          await connection.query(
+          // Verify variant belongs to this product & user before updating; preserve SKU unless explicitly provided
+          const [updateVarRes] = await connection.query(
             `UPDATE pos_product_variants SET 
-              sku = ?, barcode = ?, title = ?, attributes = ?,
+              sku = COALESCE(?, sku), barcode = ?, title = ?, attributes = ?,
               cost_price = ?, mrp = ?, selling_price = ?, discount_percent = ?,
               stock_quantity = ?, min_stock_alert = ?, is_active = ?
             WHERE id = ? AND product_id = ? AND user_id = ?`,
             [
-              sku,
+              submittedSku,
               barcode,
               title,
               attributesJson,
@@ -594,9 +660,17 @@ exports.updateProduct = async (req, res) => {
               userId,
             ]
           );
+          if (updateVarRes.affectedRows === 0) {
+            await connection.rollback();
+            return res.status(404).json({
+              success: false,
+              error: `Product variant #${v.id} not found or unauthorized`,
+            });
+          }
           submittedVariantIds.push(v.id);
         } else {
           // Insert new variant
+          const newSku = submittedSku || generateSku(validated.name || 'PROD', i + 1);
           const [newVar] = await connection.query(
             `INSERT INTO pos_product_variants (
               user_id, product_id, sku, barcode, title, attributes,
@@ -606,7 +680,7 @@ exports.updateProduct = async (req, res) => {
             [
               userId,
               productId,
-              sku,
+              newSku,
               barcode,
               title,
               attributesJson,
@@ -813,7 +887,11 @@ exports.scanProduct = async (req, res) => {
  */
 function escapeCsvValue(val) {
   if (val === null || val === undefined) return '';
-  const str = String(val);
+  let str = String(val);
+  // Prevent CSV formula injection when opened in spreadsheets
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -1049,13 +1127,34 @@ exports.importProducts = async (req, res) => {
     });
   }
 
-  const connection = await pool.getConnection();
+  let connection;
 
   try {
     let rowsToProcess = [];
 
     if (preParsedRows) {
-      rowsToProcess = preParsedRows;
+      rowsToProcess = preParsedRows
+        .filter((r) => r && typeof r.productName === 'string' && r.productName.trim().length > 0)
+        .map((r) => {
+          const costPrice = Math.max(0, parseFloat(r.costPrice) || 0);
+          const sellingPrice = Math.max(0, parseFloat(r.sellingPrice) || 0);
+          const mrp = Math.max(sellingPrice, parseFloat(r.mrp) || 0);
+          return {
+            productName: r.productName.trim().slice(0, 255),
+            category: typeof r.category === 'string' && r.category.trim() ? r.category.trim().slice(0, 100) : 'General',
+            brand: typeof r.brand === 'string' && r.brand.trim() ? r.brand.trim().slice(0, 100) : 'Generic',
+            description: typeof r.description === 'string' ? r.description.trim() : '',
+            variantTitle: typeof r.variantTitle === 'string' && r.variantTitle.trim() ? r.variantTitle.trim().slice(0, 255) : 'Standard',
+            sku: typeof r.sku === 'string' ? r.sku.trim().slice(0, 100) : '',
+            barcode: typeof r.barcode === 'string' ? r.barcode.trim().slice(0, 100) : '',
+            costPrice,
+            mrp,
+            sellingPrice,
+            stock: Math.max(0, parseFloat(r.stock) || 0),
+            minAlert: Math.max(0, parseFloat(r.minAlert) || 5),
+            status: r.status === 'draft' ? 'draft' : 'active',
+          };
+        });
     } else {
       const parsedTable = parseCsvText(rawCsvText);
       if (parsedTable.length < 2) {
@@ -1107,20 +1206,20 @@ exports.importProducts = async (req, res) => {
         const row = parsedTable[i];
         if (!row || row.length === 0) continue;
 
-        const productName = (row[nameIdx] || '').trim();
+        const productName = (row[nameIdx] || '').trim().slice(0, 255);
         if (!productName) continue; // Skip rows without product name
 
-        const category = categoryIdx !== -1 ? (row[categoryIdx] || '').trim() : '';
-        const brand = brandIdx !== -1 ? (row[brandIdx] || '').trim() : '';
+        const category = (categoryIdx !== -1 ? (row[categoryIdx] || '').trim() : '').slice(0, 100);
+        const brand = (brandIdx !== -1 ? (row[brandIdx] || '').trim() : '').slice(0, 100);
         const description = descIdx !== -1 ? (row[descIdx] || '').trim() : '';
-        const variantTitle = variantIdx !== -1 ? (row[variantIdx] || '').trim() : 'Standard';
-        const sku = skuIdx !== -1 ? (row[skuIdx] || '').trim() : '';
-        const barcode = barcodeIdx !== -1 ? (row[barcodeIdx] || '').trim() : '';
-        const costPrice = costIdx !== -1 ? parseFloat(row[costIdx]) || 0 : 0;
-        const mrp = mrpIdx !== -1 ? parseFloat(row[mrpIdx]) || 0 : 0;
-        const sellingPrice = priceIdx !== -1 ? parseFloat(row[priceIdx]) || (mrp > 0 ? mrp : 10) : 10;
-        const stock = stockIdx !== -1 ? parseFloat(row[stockIdx]) || 0 : 0;
-        const minAlert = alertIdx !== -1 ? parseFloat(row[alertIdx]) || 5 : 5;
+        const variantTitle = (variantIdx !== -1 ? (row[variantIdx] || '').trim() : 'Standard').slice(0, 255);
+        const sku = (skuIdx !== -1 ? (row[skuIdx] || '').trim() : '').slice(0, 100);
+        const barcode = (barcodeIdx !== -1 ? (row[barcodeIdx] || '').trim() : '').slice(0, 100);
+        const costPrice = costIdx !== -1 ? Math.max(0, parseFloat(row[costIdx]) || 0) : 0;
+        const mrp = mrpIdx !== -1 ? Math.max(0, parseFloat(row[mrpIdx]) || 0) : 0;
+        const sellingPrice = priceIdx !== -1 ? Math.max(0, parseFloat(row[priceIdx]) || (mrp > 0 ? mrp : 10)) : 10;
+        const stock = stockIdx !== -1 ? Math.max(0, parseFloat(row[stockIdx]) || 0) : 0;
+        const minAlert = alertIdx !== -1 ? Math.max(0, parseFloat(row[alertIdx]) || 5) : 5;
         const status = statusIdx !== -1 && row[statusIdx]?.toLowerCase() === 'draft' ? 'draft' : 'active';
 
         rowsToProcess.push({
@@ -1148,6 +1247,7 @@ exports.importProducts = async (req, res) => {
       });
     }
 
+    connection = await pool.getConnection();
     await connection.beginTransaction();
 
     // 1. Preload user categories & brands into quick lookup maps
@@ -1217,10 +1317,10 @@ exports.importProducts = async (req, res) => {
       const normCat = firstItem.category.toLowerCase().trim();
       let categoryId = categoryMap.get(normCat);
       if (!categoryId && firstItem.category) {
-        const slug = slugify(firstItem.category);
+        const safeSlug = (slugify(firstItem.category) || `cat-${Date.now()}`).slice(0, 120);
         const [catInsert] = await connection.query(
           'INSERT INTO pos_categories (user_id, name, slug, is_active) VALUES (?, ?, ?, 1)',
-          [userId, firstItem.category, slug]
+          [userId, firstItem.category, safeSlug]
         );
         categoryId = catInsert.insertId;
         categoryMap.set(normCat, categoryId);
@@ -1285,7 +1385,7 @@ exports.importProducts = async (req, res) => {
       // Process Variants
       for (let vIdx = 0; vIdx < variantItems.length; vIdx++) {
         const v = variantItems[vIdx];
-        const finalSku = v.sku || generateSku(v.productName, vIdx + 1);
+        const finalSku = (v.sku || generateSku(v.productName, vIdx + 1)).slice(0, 100);
         const normSku = finalSku.toLowerCase().trim();
         const existingVariantId = variantSkuMap.get(normSku);
 
@@ -1355,13 +1455,17 @@ exports.importProducts = async (req, res) => {
       data: summary,
     });
   } catch (error) {
-    await connection.rollback();
+    if (connection) {
+      await connection.rollback();
+    }
     console.error('Error in bulk import POS products:', error);
     return res.status(500).json({
       success: false,
       error: error.message || 'Failed to import products',
     });
   } finally {
-    connection.release();
+    if (connection) {
+      connection.release();
+    }
   }
 };

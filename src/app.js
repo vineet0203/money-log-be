@@ -64,7 +64,15 @@ app.options('/{*splat}', cors(corsOptions));
 // Stripe webhook must receive raw body before express.json()
 app.post('/api/webhook/stripe', express.raw({ type: 'application/json' }), billingController.handleStripeWebhook);
 
-app.use(express.json());
+app.use(
+  express.json({
+    verify: (req, _res, buf) => {
+      if (req.originalUrl && req.originalUrl.startsWith('/api/webhook')) {
+        req.rawBody = buf;
+      }
+    },
+  })
+);
 app.use(cookieParser());
 app.use(morgan('dev'));
 
@@ -89,8 +97,15 @@ app.use('/api/inquiries', inquiryRoutes);
 const posRoutes = require('./routes/pos');
 app.use('/api/pos', posRoutes);
 
-// Serve uploads statically
-app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
+// Serve uploads statically with MIME-sniffing protection
+app.use('/uploads', express.static(path.join(__dirname, '../uploads'), {
+  index: false,
+  dotfiles: 'deny',
+  setHeaders: (res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "script-src 'none'; base-uri 'none'");
+  },
+}));
 
 const errorHandler = require('./middleware/errorHandler');
 

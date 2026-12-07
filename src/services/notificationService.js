@@ -65,8 +65,8 @@ async function queueOutboundAlerts({
     queuedCount++;
   }
 
-  // 3. SMS notification (off by default, requires both global and subscription opt-in)
-  if (userPrefs?.global_sms_enabled && subPrefs?.is_sms_enabled) {
+  // 3. SMS notification (disabled unless ENABLE_SMS_NOTIFICATIONS=true, requires global and subscription opt-in)
+  if (process.env.ENABLE_SMS_NOTIFICATIONS === 'true' && userPrefs?.global_sms_enabled && subPrefs?.is_sms_enabled) {
     await pool.query(
       `INSERT INTO notification_queue (subscription_id, user_id, type) VALUES (?, ?, 'sms')`,
       [subscriptionId, userId]

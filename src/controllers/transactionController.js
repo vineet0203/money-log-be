@@ -1,5 +1,5 @@
 const { pool } = require('../config/db');
-const { deleteFile, getRelativeKey, buildPublicUrl } = require('../services/storageService');
+const { deleteFile, cleanupUploadedFiles, getRelativeKey, buildPublicUrl } = require('../services/storageService');
 const recurringService = require('../services/recurringService');
 
 /**
@@ -208,6 +208,9 @@ exports.getStats = async (req, res) => {
     if (compare === 'previous' && effectiveFrom && effectiveTo) {
       const fromD = new Date(effectiveFrom);
       const toD = new Date(effectiveTo);
+      if (isNaN(fromD.getTime()) || isNaN(toD.getTime())) {
+        return res.status(400).json({ error: 'Invalid date format for stats comparison' });
+      }
       const diffTime = Math.max(0, toD.getTime() - fromD.getTime());
       const diffDays = Math.max(1, Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1);
 
@@ -342,10 +345,12 @@ exports.createTransaction = async (req, res) => {
   const receipt_url = req.file ? getRelativeKey(req, req.file, 'receipts') : null;
 
   if (!title || !amount || !type || !date) {
+    cleanupUploadedFiles(req);
     return res.status(400).json({ error: 'Title, amount, type, and date are required' });
   }
 
   const connection = await pool.getConnection();
+  let committed = false;
   try {
     await connection.beginTransaction();
 
@@ -407,12 +412,31 @@ exports.createTransaction = async (req, res) => {
       }
     }
 
+    // Verify category_id belongs to authenticated user if provided
+    let verifiedCategoryId = null;
+    if (category_id !== undefined && category_id !== null && String(category_id).trim() !== '') {
+      const parsedCatId = parseInt(category_id, 10);
+      if (isNaN(parsedCatId) || parsedCatId <= 0) {
+        await connection.rollback();
+        return res.status(400).json({ error: 'Invalid category_id' });
+      }
+      const [catRows] = await connection.query(
+        'SELECT id FROM categories WHERE id = ? AND user_id = ?',
+        [parsedCatId, req.user.id]
+      );
+      if (catRows.length === 0) {
+        await connection.rollback();
+        return res.status(404).json({ error: 'Category not found or unauthorized' });
+      }
+      verifiedCategoryId = parsedCatId;
+    }
+
     // Insert Transaction
     const [result] = await connection.query(
       `INSERT INTO transactions 
       (user_id, title, amount, type, date, category_id, description, receipt_url, subscription_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [req.user.id, title, amount, type, date, category_id || null, description || null, receipt_url, subscription_id || null]
+      [req.user.id, title, amount, type, date, verifiedCategoryId, description || null, receipt_url, subscription_id || null]
     );
 
     const transactionId = result.insertId;
@@ -487,6 +511,7 @@ exports.createTransaction = async (req, res) => {
     );
 
     await connection.commit();
+    committed = true;
 
     const formattedTx = formatTransactionRow(req, insertedRows[0]);
     res.status(201).json({
@@ -502,6 +527,9 @@ exports.createTransaction = async (req, res) => {
     res.status(500).json({ error: 'Failed to create transaction' });
   } finally {
     connection.release();
+    if (!committed) {
+      cleanupUploadedFiles(req);
+    }
   }
 };
 
@@ -549,6 +577,7 @@ exports.updateTransaction = async (req, res) => {
 
   const connection = await pool.getConnection();
   let oldReceiptToDelete = null;
+  let committed = false;
 
   try {
     await connection.beginTransaction();
@@ -661,6 +690,7 @@ exports.updateTransaction = async (req, res) => {
     );
 
     await connection.commit();
+    committed = true;
 
     // Delete old receipt file from disk after commit succeeds
     if (oldReceiptToDelete) {
@@ -679,6 +709,9 @@ exports.updateTransaction = async (req, res) => {
     return res.status(500).json({ error: 'Failed to update transaction' });
   } finally {
     connection.release();
+    if (!committed) {
+      cleanupUploadedFiles(req);
+    }
   }
 };
 

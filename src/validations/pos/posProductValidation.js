@@ -1,4 +1,5 @@
 const { z } = require('zod');
+const { safeMediaUrlSchema } = require('./posMediaValidation');
 
 const variantSchema = z.object({
   id: z.coerce.number().optional(), // Used in update
@@ -24,7 +25,7 @@ const createProductSchema = z.object({
   is_taxable: z.boolean().default(true),
   tax_rate: z.coerce.number().min(0).max(100).nullable().optional(),
   status: z.enum(['active', 'draft', 'archived']).default('active'),
-  image_url: z.string().trim().max(500).nullable().optional(),
+  image_url: safeMediaUrlSchema.nullable().optional(),
   options_config: z.array(
     z.object({
       name: z.string().trim().min(1),
@@ -43,7 +44,7 @@ const updateProductSchema = z.object({
   is_taxable: z.boolean().optional(),
   tax_rate: z.coerce.number().min(0).max(100).nullable().optional(),
   status: z.enum(['active', 'draft', 'archived']).optional(),
-  image_url: z.string().trim().max(500).nullable().optional(),
+  image_url: safeMediaUrlSchema.nullable().optional(),
   options_config: z.array(
     z.object({
       name: z.string().trim().min(1),

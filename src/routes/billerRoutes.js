@@ -9,6 +9,7 @@ const {
   createBillerSchema,
   updateBillerSchema,
   billerIdParamSchema,
+  payBillerSchema,
 } = require('../validations/billers/billerValidation');
 
 const upload = getUploadMiddleware('receipts', 5);
@@ -21,6 +22,6 @@ router.get('/:id', validate(billerIdParamSchema), billerController.getBillerDeta
 router.post('/', validate(createBillerSchema), billerController.createBiller);
 router.put('/:id', validate(updateBillerSchema), billerController.updateBiller);
 router.delete('/:id', validate(billerIdParamSchema), billerController.deleteBiller);
-router.post('/:id/pay', upload.single('receipt'), validate(billerIdParamSchema), billerController.payBiller);
+router.post('/:id/pay', upload.single('receipt'), validate(payBillerSchema), billerController.payBiller);
 
 module.exports = router;

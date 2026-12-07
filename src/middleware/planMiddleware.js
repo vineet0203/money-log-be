@@ -70,11 +70,23 @@ const attachPlan = async (req, res, next) => {
 };
 
 /**
+ * Temporary bypass for mobile clients until mobile subscription gating is enabled.
+ * Remove this check when enforcing plan restrictions on mobile.
+ */
+function isMobileClient(req) {
+  return String(req.headers?.['x-client-type'] || '').toLowerCase() === 'mobile';
+}
+
+/**
  * Requires the user to be on one of the specified plan IDs (e.g. requirePlan('personal-pro', 'family-business')).
  */
 const requirePlan = (...allowedPlans) => {
   return async (req, res, next) => {
     try {
+      if (isMobileClient(req)) {
+        return next();
+      }
+
       if (!req.plan) {
         await new Promise((resolve, reject) => {
           attachPlan(req, res, (err) => (err ? reject(err) : resolve()));
@@ -108,6 +120,10 @@ const requireMinPlan = (minPlanId) => {
   const minRank = getPlanConfig(minPlanId)?.rank ?? 0;
   return async (req, res, next) => {
     try {
+      if (isMobileClient(req)) {
+        return next();
+      }
+
       if (!req.plan) {
         await new Promise((resolve, reject) => {
           attachPlan(req, res, (err) => (err ? reject(err) : resolve()));

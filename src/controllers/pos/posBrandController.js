@@ -1,4 +1,5 @@
 const { pool } = require('../../config/db');
+const { safeMediaUrlSchema } = require('../../validations/pos/posMediaValidation');
 
 exports.getBrands = async (req, res) => {
   const userId = req.user.id;
@@ -27,10 +28,23 @@ exports.createBrand = async (req, res) => {
     return res.status(400).json({ success: false, error: 'Brand name is required' });
   }
 
+  let normalizedLogoUrl = null;
+  if (logo_url !== undefined && logo_url !== null && String(logo_url).trim() !== '') {
+    if (typeof logo_url !== 'string') {
+      return res.status(400).json({ success: false, error: 'Invalid brand logo URL format' });
+    }
+    const parsedLogo = safeMediaUrlSchema.safeParse(logo_url);
+    if (!parsedLogo.success) {
+      const msg = parsedLogo.error?.issues?.[0]?.message || 'Invalid brand logo URL';
+      return res.status(400).json({ success: false, error: msg });
+    }
+    normalizedLogoUrl = parsedLogo.data;
+  }
+
   try {
     const [result] = await pool.query(
       'INSERT INTO pos_brands (user_id, name, logo_url) VALUES (?, ?, ?)',
-      [userId, name.trim(), logo_url || null]
+      [userId, name.trim(), normalizedLogoUrl]
     );
 
     const [newRow] = await pool.query('SELECT * FROM pos_brands WHERE id = ? AND user_id = ?', [result.insertId, userId]);
@@ -44,6 +58,10 @@ exports.createBrand = async (req, res) => {
 exports.deleteBrand = async (req, res) => {
   const userId = req.user.id;
   const id = parseInt(req.params.id, 10);
+
+  if (isNaN(id) || id <= 0) {
+    return res.status(400).json({ success: false, error: 'Invalid brand ID' });
+  }
 
   try {
     const [result] = await pool.query('DELETE FROM pos_brands WHERE id = ? AND user_id = ?', [id, userId]);

@@ -1,4 +1,5 @@
 const { z } = require('zod');
+const { safeMediaUrlSchema, safeQrImageUrlSchema } = require('./posMediaValidation');
 
 const orderItemSchema = z.object({
   variant_id: z.coerce.number().positive('Valid variant ID is required'),
@@ -24,7 +25,36 @@ const createOrderSchema = z.object({
   payment_mode: z.enum(['Cash', 'Card', 'UPI', 'Bank Transfer', 'Store Credit']).default('Cash'),
   payment_amount: z.coerce.number().min(0).optional(),
   payment_reference: z.string().trim().max(100).nullable().optional(),
-  receipt_config: z.record(z.any()).optional(),
+  receipt_config: z.record(z.any()).superRefine((cfg, ctx) => {
+    if (cfg.storeLogoUrl !== undefined && cfg.storeLogoUrl !== null) {
+      if (typeof cfg.storeLogoUrl !== 'string') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['storeLogoUrl'], message: 'Invalid storeLogoUrl format' });
+      } else {
+        const res = safeMediaUrlSchema.safeParse(cfg.storeLogoUrl);
+        if (!res.success) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['storeLogoUrl'],
+            message: res.error?.issues?.[0]?.message || 'Invalid storeLogoUrl',
+          });
+        }
+      }
+    }
+    if (cfg.upiQrImageUrl !== undefined && cfg.upiQrImageUrl !== null) {
+      if (typeof cfg.upiQrImageUrl !== 'string') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['upiQrImageUrl'], message: 'Invalid upiQrImageUrl format' });
+      } else {
+        const res = safeQrImageUrlSchema.safeParse(cfg.upiQrImageUrl);
+        if (!res.success) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['upiQrImageUrl'],
+            message: res.error?.issues?.[0]?.message || 'Invalid upiQrImageUrl',
+          });
+        }
+      }
+    }
+  }).optional(),
   items: z.array(orderItemSchema).min(1, 'At least one item is required in the sale order'),
 });
 

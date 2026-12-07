@@ -1,5 +1,6 @@
 const { pool } = require('../config/db');
-const { getRelativeKey, buildPublicUrl } = require('../services/storageService');
+const { getRelativeKey, buildPublicUrl, cleanupUploadedFiles } = require('../services/storageService');
+const { MAX_DECIMAL_10_2, normalizeCalendarDate } = require('../validations/commonValidation');
 
 exports.getBillers = async (req, res) => {
   try {
@@ -130,6 +131,19 @@ exports.createBiller = async (req, res) => {
       return res.status(400).json({ error: 'Please enter a valid price greater than 0.' });
     }
 
+    const parsedCategoryId = parseInt(category_id, 10);
+    if (isNaN(parsedCategoryId) || parsedCategoryId <= 0) {
+      return res.status(400).json({ error: 'Valid category is required.' });
+    }
+
+    const [catRows] = await pool.query(
+      'SELECT id FROM categories WHERE id = ? AND user_id = ?',
+      [parsedCategoryId, req.user.id]
+    );
+    if (catRows.length === 0) {
+      return res.status(404).json({ error: 'Category not found or unauthorized.' });
+    }
+
     const trimmedName = String(name).trim();
     const [existing] = await pool.query(
       'SELECT id FROM billers WHERE user_id = ? AND LOWER(name) = ?',
@@ -144,7 +158,7 @@ exports.createBiller = async (req, res) => {
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [
         req.user.id,
-        parseInt(category_id, 10),
+        parsedCategoryId,
         trimmedName,
         parsedAmount,
         account_number ? String(account_number).trim() : null,
@@ -190,12 +204,28 @@ exports.updateBiller = async (req, res) => {
       return res.status(400).json({ error: 'Please enter a valid price greater than 0.' });
     }
 
+    let nextCategoryId = current.category_id;
+    if (category_id !== undefined) {
+      const parsedCategoryId = parseInt(category_id, 10);
+      if (isNaN(parsedCategoryId) || parsedCategoryId <= 0) {
+        return res.status(400).json({ error: 'Invalid category.' });
+      }
+      const [catRows] = await pool.query(
+        'SELECT id FROM categories WHERE id = ? AND user_id = ?',
+        [parsedCategoryId, req.user.id]
+      );
+      if (catRows.length === 0) {
+        return res.status(404).json({ error: 'Category not found or unauthorized.' });
+      }
+      nextCategoryId = parsedCategoryId;
+    }
+
     await pool.query(
       `UPDATE billers
        SET category_id = ?, name = ?, amount = ?, account_number = ?, phone_number = ?, email = ?
        WHERE id = ? AND user_id = ?`,
       [
-        category_id !== undefined ? parseInt(category_id, 10) : current.category_id,
+        nextCategoryId,
         name !== undefined ? String(name).trim() : current.name,
         nextAmount,
         account_number !== undefined ? (account_number ? String(account_number).trim() : null) : current.account_number,
@@ -246,6 +276,7 @@ exports.payBiller = async (req, res) => {
   const { amount, date, notes } = req.body || {};
 
   const connection = await pool.getConnection();
+  let committed = false;
   try {
     await connection.beginTransaction();
 
@@ -259,13 +290,21 @@ exports.payBiller = async (req, res) => {
     }
 
     const biller = rows[0];
-    const payAmount = amount !== undefined ? parseFloat(amount) : Number(biller.amount);
-    if (isNaN(payAmount) || payAmount <= 0) {
+    const hasCustomAmount = amount !== undefined && amount !== null && String(amount).trim() !== '';
+    const payAmount = hasCustomAmount ? Number(amount) : Number(biller.amount);
+    if (!Number.isFinite(payAmount) || payAmount <= 0 || payAmount > MAX_DECIMAL_10_2) {
       await connection.rollback();
-      return res.status(400).json({ error: 'Invalid payment amount' });
+      return res.status(400).json({ error: `Payment amount must be greater than 0 and at most ${MAX_DECIMAL_10_2}` });
     }
 
-    const payDate = date || new Date().toISOString().split('T')[0];
+    const hasCustomDate = date !== undefined && date !== null && String(date).trim() !== '';
+    const payDate = hasCustomDate
+      ? normalizeCalendarDate(String(date))
+      : new Date().toISOString().split('T')[0];
+    if (!payDate) {
+      await connection.rollback();
+      return res.status(400).json({ error: 'Payment date must be a valid YYYY-MM-DD date' });
+    }
     const subtitle = biller.account_number ? `Acct: ${biller.account_number}` : 'Biller Payment';
     const receipt_url = req.file ? getRelativeKey(req, req.file, 'receipts') : null;
 
@@ -287,6 +326,7 @@ exports.payBiller = async (req, res) => {
     await connection.query('UPDATE billers SET last_paid_at = NOW() WHERE id = ?', [biller.id]);
 
     await connection.commit();
+    committed = true;
     res.status(200).json({
       message: 'Biller payment recorded successfully',
       transactionId: txRes.insertId,
@@ -297,5 +337,8 @@ exports.payBiller = async (req, res) => {
     res.status(500).json({ error: 'Failed to record biller payment' });
   } finally {
     connection.release();
+    if (!committed) {
+      cleanupUploadedFiles(req);
+    }
   }
 };

@@ -7,6 +7,9 @@ const {
   loginLimiter,
   signupLimiter,
   forgotPasswordLimiter,
+  resetPasswordLimiter,
+  changePasswordLimiter,
+  refreshTokenLimiter,
   emailOtpLimiter,
   otpSendLimiter,
   otpVerifyLimiter,
@@ -32,11 +35,11 @@ router.post('/login', loginLimiter, validate(loginSchema), authController.login)
 
 // 2. Password Reset & Account Recovery
 router.post('/forgot-password', forgotPasswordLimiter, validate(forgotPasswordSchema), authController.forgotPassword);
-router.post('/reset-password', validate(resetPasswordSchema), authController.resetPassword);
-router.post('/change-password', verifyToken, validate(changePasswordSchema), authController.changePassword);
+router.post('/reset-password', resetPasswordLimiter, validate(resetPasswordSchema), authController.resetPassword);
+router.post('/change-password', verifyToken, changePasswordLimiter, validate(changePasswordSchema), authController.changePassword);
 
 // 3. Multi-Device Session Management
-router.post('/refresh-token', validate(refreshTokenSchema), authController.refreshToken);
+router.post('/refresh-token', refreshTokenLimiter, validate(refreshTokenSchema), authController.refreshToken);
 router.post('/logout', authController.logout);
 router.post('/logout-all', verifyToken, authController.logoutAll);
 

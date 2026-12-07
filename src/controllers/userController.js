@@ -1,5 +1,5 @@
 const { pool } = require('../config/db');
-const { getRelativeKey, deleteFile, buildPublicUrl } = require('../services/storageService');
+const { getRelativeKey, deleteFile, cleanupUploadedFiles, buildPublicUrl } = require('../services/storageService');
 const { getUserSubscriptionRecord, isSubscriptionCurrentlyActive } = require('../middleware/planMiddleware');
 
 exports.getProfile = async (req, res) => {
@@ -93,18 +93,24 @@ exports.updateProfile = async (req, res) => {
     }
 
     if (updates.length > 0) {
+      let oldProfileImageUrl = null;
       if (profileImageUrl !== undefined || remove_profile_image === 'true' || remove_profile_image === true) {
         const [oldRows] = await pool.query('SELECT profile_image_url FROM users WHERE id = ?', [req.user.id]);
         if (oldRows.length > 0 && oldRows[0].profile_image_url) {
-          deleteFile(oldRows[0].profile_image_url);
+          oldProfileImageUrl = oldRows[0].profile_image_url;
         }
       }
 
       values.push(req.user.id);
-      await pool.query(
+      const [updateResult] = await pool.query(
         `UPDATE users SET ${updates.join(', ')} WHERE id = ?`,
         values
       );
+
+      // Delete the previous profile image only after the DB update succeeds
+      if (updateResult.affectedRows > 0 && oldProfileImageUrl && oldProfileImageUrl !== profileImageUrl) {
+        deleteFile(oldProfileImageUrl);
+      }
     }
 
     // Fetch updated user
@@ -121,6 +127,7 @@ exports.updateProfile = async (req, res) => {
       }
     });
   } catch (error) {
+    cleanupUploadedFiles(req);
     console.error('Error updating user profile:', error);
     if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
       const msg = (error.sqlMessage || error.message || '').toLowerCase();
@@ -181,7 +188,7 @@ exports.deleteAccount = async (req, res) => {
 
     await connection.beginTransaction();
 
-    // 1. POS child tables with RESTRICT or dependent references
+    // 1. POS Orders, Returns, Exchanges, Purchases & Inventory (ordered child -> parent)
     await connection.query('DELETE FROM pos_returns WHERE user_id = ?', [userId]);
     await connection.query('DELETE FROM pos_exchanges WHERE user_id = ?', [userId]);
     await connection.query('DELETE FROM pos_supplier_payments WHERE user_id = ?', [userId]);
@@ -216,7 +223,7 @@ exports.deleteAccount = async (req, res) => {
     await connection.query('DELETE FROM pos_shifts WHERE user_id = ?', [userId]);
     await connection.query('DELETE FROM pos_daily_aggregates WHERE user_id = ?', [userId]);
 
-    // 2. Finance, Plaid, Transactions, Subscriptions & Liabilities
+    // 2. Finance, Plaid, Transactions, Billers, Subscriptions & Liabilities
     await connection.query(
       'DELETE apr FROM liability_aprs apr JOIN account_liabilities al ON apr.account_liability_id = al.id JOIN accounts a ON al.account_id = a.id WHERE a.user_id = ?',
       [userId]
@@ -230,10 +237,18 @@ exports.deleteAccount = async (req, res) => {
     await connection.query('DELETE FROM plaid_items WHERE user_id = ?', [userId]);
     await connection.query('DELETE FROM asset_reports WHERE user_id = ?', [userId]);
 
+    const [txReceipts] = await connection.query(
+      "SELECT receipt_url FROM transactions WHERE user_id = ? AND receipt_url IS NOT NULL AND receipt_url != ''",
+      [userId]
+    );
+
     await connection.query('DELETE FROM recurring_occurrences WHERE user_id = ?', [userId]);
     await connection.query('DELETE FROM transactions WHERE user_id = ?', [userId]);
+    await connection.query('DELETE FROM billers WHERE user_id = ?', [userId]);
     await connection.query('DELETE FROM subscriptions WHERE user_id = ?', [userId]);
     await connection.query('DELETE FROM categories WHERE user_id = ?', [userId]);
+    await connection.query('DELETE FROM plan_payments WHERE user_id = ?', [userId]);
+    await connection.query('DELETE FROM user_subscriptions WHERE user_id = ?', [userId]);
 
     // 3. In-App Notifications & Auth Tokens
     await connection.query('DELETE FROM in_app_notifications WHERE user_id = ?', [userId]);
@@ -243,16 +258,21 @@ exports.deleteAccount = async (req, res) => {
     await connection.query('DELETE FROM email_verification_otps WHERE user_id = ?', [userId]);
     await connection.query('DELETE FROM user_push_tokens WHERE user_id = ?', [userId]);
 
-    // 4. Clean up user profile photo from disk/storage
-    if (currentUser.profile_image_url) {
-      deleteFile(currentUser.profile_image_url);
-    }
-
-    // 5. Permanently remove the user record
+    // 4. Permanently remove the user record
     await connection.query('DELETE FROM users WHERE id = ?', [userId]);
 
     await connection.commit();
     connection.release();
+
+    // 5. Clean up profile photo and receipt files from disk after commit succeeds
+    if (currentUser.profile_image_url) {
+      deleteFile(currentUser.profile_image_url);
+    }
+    for (const row of txReceipts) {
+      if (row.receipt_url) {
+        deleteFile(row.receipt_url);
+      }
+    }
 
     return res.json({
       message: 'Account and all associated personal data have been permanently deleted.'

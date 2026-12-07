@@ -1,4 +1,5 @@
 const { ZodError } = require('zod');
+const { cleanupUploadedFiles } = require('../services/storageService');
 
 const validate = (schema) => (req, res, next) => {
   try {
@@ -9,6 +10,7 @@ const validate = (schema) => (req, res, next) => {
     });
     next();
   } catch (error) {
+    cleanupUploadedFiles(req);
     if (error instanceof ZodError) {
       const issues = error.errors || error.issues || [];
       return res.status(400).json({

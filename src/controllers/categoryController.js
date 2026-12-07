@@ -47,9 +47,13 @@ exports.addCategory = async (req, res) => {
   }
 
   try {
+    const normalizedBudget = budget_limit !== undefined && budget_limit !== null && String(budget_limit).trim() !== ''
+      ? Number(budget_limit)
+      : null;
+
     const [result] = await pool.query(
       'INSERT INTO categories (user_id, name, type, icon_name, color, budget_limit) VALUES (?, ?, ?, ?, ?, ?)',
-      [req.user.id, String(name).trim(), type, icon_name || null, color || null, budget_limit || null]
+      [req.user.id, String(name).trim(), type, icon_name || null, color || null, normalizedBudget]
     );
 
     res.status(201).json({ id: result.insertId, message: 'Category added successfully' });
@@ -67,19 +71,33 @@ exports.updateCategory = async (req, res) => {
     return res.status(400).json({ error: 'Type must be either expense or income' });
   }
 
+  if (name !== undefined && !String(name).trim()) {
+    return res.status(400).json({ error: 'Category name cannot be empty' });
+  }
+
   try {
     // Check if category exists and belongs to user
-    const [category] = await pool.query('SELECT id, type FROM categories WHERE id = ? AND user_id = ?', [categoryId, req.user.id]);
+    const [category] = await pool.query(
+      'SELECT id, name, type, icon_name, color, budget_limit FROM categories WHERE id = ? AND user_id = ?',
+      [categoryId, req.user.id]
+    );
     
     if (category.length === 0) {
       return res.status(404).json({ error: 'Category not found or unauthorized' });
     }
 
-    const nextType = type !== undefined ? type : category[0].type;
+    const current = category[0];
+    const nextName = name !== undefined ? String(name).trim() : current.name;
+    const nextType = type !== undefined ? type : current.type;
+    const nextIcon = icon_name !== undefined ? (icon_name || null) : current.icon_name;
+    const nextColor = color !== undefined ? (color || null) : current.color;
+    const nextBudgetLimit = budget_limit !== undefined
+      ? (budget_limit === '' || budget_limit === null ? null : budget_limit)
+      : current.budget_limit;
 
     await pool.query(
       'UPDATE categories SET name = ?, type = ?, icon_name = ?, color = ?, budget_limit = ? WHERE id = ? AND user_id = ?',
-      [name, nextType, icon_name || null, color || null, budget_limit || null, categoryId, req.user.id]
+      [nextName, nextType, nextIcon, nextColor, nextBudgetLimit, categoryId, req.user.id]
     );
 
     res.status(200).json({ message: 'Category updated successfully' });
@@ -101,6 +119,9 @@ exports.deleteCategory = async (req, res) => {
 
     res.status(200).json({ message: 'Category deleted successfully' });
   } catch (error) {
+    if (error.code === 'ER_ROW_IS_REFERENCED_2' || error.errno === 1451) {
+      return res.status(409).json({ error: 'Cannot delete category because it is assigned to existing billers.' });
+    }
     console.error('Error deleting category:', error);
     res.status(500).json({ error: 'Failed to delete category' });
   }

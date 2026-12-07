@@ -12,14 +12,99 @@ const { getUserSubscriptionRecord } = require('../middleware/planMiddleware');
 function getStripeClient() {
   const key = process.env.STRIPE_SECRET_KEY;
   if (!key) {
-    throw new Error('STRIPE_SECRET_KEY is not configured in environment variables');
+    const err = new Error('Billing service is temporarily unavailable.');
+    err.statusCode = 503;
+    err.isBillingConfigError = true;
+    throw err;
   }
   return new Stripe(key);
+}
+
+function sendBillingError(res, error, fallbackMessage) {
+  if (error?.isBillingConfigError || error?.statusCode === 503) {
+    return res.status(503).json({
+      error: 'Billing service is temporarily unavailable. Please try again later.',
+    });
+  }
+  return res.status(500).json({ error: error?.message || fallbackMessage });
 }
 
 function getPrimaryFrontendUrl() {
   const raw = process.env.FRONTEND_URL || 'http://localhost:3000';
   return raw.split(',')[0].trim().replace(/\/$/, '');
+}
+
+function getAllowedFrontendOrigins() {
+  const raw = process.env.FRONTEND_URL || 'http://localhost:3000';
+  const origins = new Set();
+  for (const entry of raw.split(',')) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        origins.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed FRONTEND_URL entries
+    }
+  }
+  if (origins.size === 0) {
+    origins.add('http://localhost:3000');
+  }
+  return origins;
+}
+
+/**
+ * Validate redirect URLs strictly against configured FRONTEND_URL origin(s).
+ * Preserves literal Stripe placeholders such as {CHECKOUT_SESSION_ID}.
+ */
+function resolveSafeFrontendRedirectUrl(rawUrl, fallbackUrl) {
+  if (rawUrl === undefined || rawUrl === null || String(rawUrl).trim() === '') {
+    return fallbackUrl;
+  }
+  if (typeof rawUrl !== 'string') {
+    return null;
+  }
+
+  const trimmed = rawUrl.trim();
+  if (/[\u0000-\u001F\u007F\\]/.test(trimmed)) {
+    return null;
+  }
+
+  const primaryUrl = getPrimaryFrontendUrl();
+  const allowedOrigins = getAllowedFrontendOrigins();
+
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) {
+      return null;
+    }
+    try {
+      const resolved = new URL(trimmed, primaryUrl);
+      if (!allowedOrigins.has(resolved.origin)) {
+        return null;
+      }
+      return `${resolved.origin}${trimmed}`;
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    if (!allowedOrigins.has(parsed.origin)) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
 }
 
 function toMysqlDatetime(unixSeconds) {
@@ -264,11 +349,31 @@ exports.createCheckoutSession = async (req, res) => {
       });
     }
 
-    const stripe = getStripeClient();
-    const customerId = await ensureStripeCustomer(stripe, req.user);
     const frontendUrl = getPrimaryFrontendUrl();
     const safeReturnPath =
       returnPath === '/profile' || returnPath === '/billing' ? returnPath : '/select-plan';
+    const defaultSuccessReturnUrl = `${frontendUrl}${safeReturnPath}?session_id={CHECKOUT_SESSION_ID}`;
+    const defaultCancelUrl = `${frontendUrl}${safeReturnPath}?canceled=1`;
+
+    let resolvedEmbeddedReturnUrl = null;
+    let resolvedSuccessUrl = null;
+    let resolvedCancelUrl = null;
+
+    if (uiMode === 'embedded') {
+      resolvedEmbeddedReturnUrl = resolveSafeFrontendRedirectUrl(returnUrl, defaultSuccessReturnUrl);
+      if (!resolvedEmbeddedReturnUrl) {
+        return res.status(400).json({ error: 'Invalid returnUrl: redirect destination is not permitted' });
+      }
+    } else {
+      resolvedSuccessUrl = resolveSafeFrontendRedirectUrl(successUrl, defaultSuccessReturnUrl);
+      resolvedCancelUrl = resolveSafeFrontendRedirectUrl(cancelUrl, defaultCancelUrl);
+      if (!resolvedSuccessUrl || !resolvedCancelUrl) {
+        return res.status(400).json({ error: 'Invalid redirect URL: successUrl and cancelUrl must match frontend origin' });
+      }
+    }
+
+    const stripe = getStripeClient();
+    const customerId = await ensureStripeCustomer(stripe, req.user);
 
     const baseSessionParams = {
       customer: customerId,
@@ -296,9 +401,7 @@ exports.createCheckoutSession = async (req, res) => {
       const session = await stripe.checkout.sessions.create({
         ...baseSessionParams,
         ui_mode: 'embedded_page',
-        return_url:
-          returnUrl ||
-          `${frontendUrl}${safeReturnPath}?session_id={CHECKOUT_SESSION_ID}`,
+        return_url: resolvedEmbeddedReturnUrl,
       });
 
       return res.status(200).json({
@@ -319,10 +422,8 @@ exports.createCheckoutSession = async (req, res) => {
           url: 'https://moneylog.com/logo/logo_text.png',
         },
       },
-      success_url:
-        successUrl ||
-        `${frontendUrl}${safeReturnPath}?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: cancelUrl || `${frontendUrl}${safeReturnPath}?canceled=1`,
+      success_url: resolvedSuccessUrl,
+      cancel_url: resolvedCancelUrl,
     });
 
     res.status(200).json({
@@ -331,7 +432,7 @@ exports.createCheckoutSession = async (req, res) => {
     });
   } catch (error) {
     console.error('Error creating Stripe checkout session:', error);
-    res.status(500).json({ error: error.message || 'Failed to create checkout session' });
+    return sendBillingError(res, error, 'Failed to create checkout session');
   }
 };
 
@@ -348,8 +449,35 @@ exports.verifyCheckoutSession = async (req, res) => {
     });
 
     const sessionUserId = session.metadata?.userId;
+    const subMetadataUserId =
+      typeof session.subscription === 'object' ? session.subscription?.metadata?.userId : undefined;
+    const sessionCustomerId =
+      typeof session.customer === 'string' ? session.customer : session.customer?.id;
+
     if (sessionUserId && String(sessionUserId) !== String(req.user.id)) {
       return res.status(403).json({ error: 'Forbidden: session does not belong to this user' });
+    }
+    if (subMetadataUserId && String(subMetadataUserId) !== String(req.user.id)) {
+      return res.status(403).json({ error: 'Forbidden: subscription does not belong to this user' });
+    }
+
+    const existing = await getUserSubscriptionRecord(req.user.id);
+    if (
+      existing?.stripe_customer_id &&
+      sessionCustomerId &&
+      existing.stripe_customer_id !== sessionCustomerId
+    ) {
+      return res.status(403).json({ error: 'Forbidden: session customer does not belong to this user' });
+    }
+
+    const matchesUserId = Boolean(sessionUserId) && String(sessionUserId) === String(req.user.id);
+    const matchesCustomer = Boolean(
+      existing?.stripe_customer_id &&
+      sessionCustomerId &&
+      existing.stripe_customer_id === sessionCustomerId
+    );
+    if (!matchesUserId && !matchesCustomer) {
+      return res.status(403).json({ error: 'Forbidden: session ownership could not be verified' });
     }
 
     if (session.payment_status !== 'paid' && session.status !== 'complete') {
@@ -402,7 +530,7 @@ exports.verifyCheckoutSession = async (req, res) => {
     res.status(200).json({ message: 'Subscription verified', subscription });
   } catch (error) {
     console.error('Error verifying checkout session:', error);
-    res.status(500).json({ error: error.message || 'Failed to verify checkout session' });
+    return sendBillingError(res, error, 'Failed to verify checkout session');
   }
 };
 
@@ -461,25 +589,33 @@ exports.upgradePlan = async (req, res) => {
     res.status(200).json({ message: 'Plan upgraded successfully', subscription });
   } catch (error) {
     console.error('Error upgrading plan:', error);
-    res.status(500).json({ error: error.message || 'Failed to upgrade plan' });
+    return sendBillingError(res, error, 'Failed to upgrade plan');
   }
 };
 
 exports.createPortalSession = async (req, res) => {
   try {
+    const frontendUrl = getPrimaryFrontendUrl();
+    const resolvedReturnUrl = resolveSafeFrontendRedirectUrl(
+      req.body?.returnUrl,
+      `${frontendUrl}/profile`
+    );
+    if (!resolvedReturnUrl) {
+      return res.status(400).json({ error: 'Invalid returnUrl: redirect destination is not permitted' });
+    }
+
     const stripe = getStripeClient();
     const customerId = await ensureStripeCustomer(stripe, req.user);
-    const frontendUrl = getPrimaryFrontendUrl();
 
     const portalSession = await stripe.billingPortal.sessions.create({
       customer: customerId,
-      return_url: req.body?.returnUrl || `${frontendUrl}/profile`,
+      return_url: resolvedReturnUrl,
     });
 
     res.status(200).json({ url: portalSession.url });
   } catch (error) {
     console.error('Error creating billing portal session:', error);
-    res.status(500).json({ error: error.message || 'Failed to open billing portal' });
+    return sendBillingError(res, error, 'Failed to open billing portal');
   }
 };
 
@@ -507,7 +643,7 @@ exports.cancelSubscription = async (req, res) => {
     });
   } catch (error) {
     console.error('Error canceling subscription:', error);
-    res.status(500).json({ error: error.message || 'Failed to cancel subscription' });
+    return sendBillingError(res, error, 'Failed to cancel subscription');
   }
 };
 
@@ -520,12 +656,15 @@ exports.handleStripeWebhook = async (req, res) => {
     const stripe = getStripeClient();
     if (webhookSecret && sig) {
       event = stripe.webhooks.constructEvent(req.body, sig, webhookSecret);
-    } else if (process.env.NODE_ENV !== 'production') {
+    } else if (!webhookSecret && process.env.NODE_ENV === 'development') {
       event = Buffer.isBuffer(req.body) ? JSON.parse(req.body.toString('utf8')) : req.body;
     } else {
       return res.status(400).json({ error: 'Missing Stripe webhook signature or secret' });
     }
   } catch (err) {
+    if (err?.isBillingConfigError || err?.statusCode === 503) {
+      return res.status(503).json({ error: 'Billing webhook handler is unavailable: Stripe not configured' });
+    }
     console.error('Stripe webhook signature verification failed:', err.message);
     return res.status(400).send(`Webhook Error: ${err.message}`);
   }
@@ -559,11 +698,65 @@ exports.handleStripeWebhook = async (req, res) => {
 
       case 'invoice.paid': {
         const invoice = event.data.object;
-        const customerId = invoice.customer;
-        const [subRows] = await pool.query(
+        const customerId = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
+        let [subRows] = await pool.query(
           'SELECT id, user_id, plan_id, billing_interval FROM user_subscriptions WHERE stripe_customer_id = ? LIMIT 1',
           [customerId]
         );
+
+        // Bootstrap subscription record if invoice.paid arrives before checkout.session.completed
+        if (subRows.length === 0 && customerId) {
+          try {
+            const stripe = getStripeClient();
+            const invoiceSubId =
+              typeof invoice.subscription === 'string'
+                ? invoice.subscription
+                : invoice.subscription?.id || invoice.parent?.subscription_details?.subscription || null;
+            const stripeSub = invoiceSubId
+              ? await stripe.subscriptions.retrieve(invoiceSubId)
+              : null;
+            const customer = await stripe.customers.retrieve(customerId);
+            const fallbackUserId = Number(
+              stripeSub?.metadata?.userId ||
+              invoice.parent?.subscription_details?.metadata?.userId ||
+              customer?.metadata?.userId
+            );
+
+            if (Number.isInteger(fallbackUserId) && fallbackUserId > 0) {
+              const priceId =
+                stripeSub?.items?.data?.[0]?.price?.id ||
+                invoice.lines?.data?.[0]?.pricing?.price_details?.price ||
+                invoice.lines?.data?.[0]?.price?.id ||
+                null;
+              const resolved = resolvePlanByPriceId(priceId);
+              const linePeriod = invoice.lines?.data?.[0]?.period;
+              const period = stripeSub
+                ? getSubscriptionPeriod(stripeSub)
+                : { start: toMysqlDatetime(linePeriod?.start), end: toMysqlDatetime(linePeriod?.end) };
+
+              await upsertUserSubscription({
+                userId: fallbackUserId,
+                planId: stripeSub?.metadata?.planId || resolved?.planId || 'personal-pro',
+                interval: stripeSub?.metadata?.billingInterval || resolved?.interval || 'monthly',
+                status: stripeSub?.status || 'active',
+                stripeCustomerId: customerId,
+                stripeSubscriptionId: stripeSub?.id || invoiceSubId,
+                stripePriceId: priceId,
+                periodStart: period.start,
+                periodEnd: period.end,
+                cancelAtPeriodEnd: Boolean(stripeSub?.cancel_at_period_end),
+              });
+
+              [subRows] = await pool.query(
+                'SELECT id, user_id, plan_id, billing_interval FROM user_subscriptions WHERE stripe_customer_id = ? LIMIT 1',
+                [customerId]
+              );
+            }
+          } catch (bootstrapErr) {
+            console.warn('Unable to bootstrap subscription from invoice.paid:', bootstrapErr.message);
+          }
+        }
+
         if (subRows.length > 0) {
           const sub = subRows[0];
           const linePeriod = invoice.lines?.data?.[0]?.period;

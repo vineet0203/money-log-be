@@ -18,6 +18,8 @@ async function seedNotificationQueue() {
       JOIN users u ON s.user_id = u.id
       WHERE s.status = 'active'
         AND s.is_reminder_on = TRUE
+        AND u.is_deleted = 0
+        AND u.is_active = 1
     `);
 
     if (subscriptions.length === 0) {

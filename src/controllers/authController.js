@@ -251,8 +251,8 @@ exports.signup = async (req, res) => {
       userId = insertResult.insertId;
     }
 
-    // 3. Generate secure 6-digit numeric OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // 3. Generate cryptographically secure 6-digit numeric OTP
+    const otp = crypto.randomInt(100000, 1000000).toString();
     const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
 
     // 4. Invalidate old OTPs and store new OTP (valid for 10 minutes)
@@ -354,6 +354,10 @@ exports.verifyEmailOtp = async (req, res) => {
     }
 
     const user = users[0];
+
+    if (user.is_active === 0) {
+      return res.status(403).json({ error: 'Your account has been deactivated. Please contact support.' });
+    }
 
     if (user.email_verified_at !== null) {
       return res.status(200).json({ message: 'Email is already verified. Please sign in.' });
@@ -461,6 +465,10 @@ exports.resendEmailOtp = async (req, res) => {
 
     const user = users[0];
 
+    if (user.is_active === 0) {
+      return res.status(403).json({ error: 'Your account has been deactivated. Please contact support.' });
+    }
+
     if (user.email_verified_at !== null) {
       return res.status(400).json({ error: 'Email is already verified. Please sign in.' });
     }
@@ -482,8 +490,8 @@ exports.resendEmailOtp = async (req, res) => {
       }
     }
 
-    // Generate new 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate cryptographically secure 6-digit OTP
+    const otp = crypto.randomInt(100000, 1000000).toString();
     const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
 
     await pool.query('DELETE FROM email_verification_otps WHERE user_id = ?', [user.id]);
@@ -585,8 +593,8 @@ exports.login = async (req, res) => {
 
     // 7. Check email verification status
     if (user.email_verified_at === null) {
-      // Generate fresh 6-digit verification OTP
-      const otp = Math.floor(100000 + Math.random() * 900000).toString();
+      // Generate cryptographically secure 6-digit verification OTP
+      const otp = crypto.randomInt(100000, 1000000).toString();
       const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
 
       await pool.query('DELETE FROM email_verification_otps WHERE user_id = ?', [user.id]);
@@ -645,25 +653,25 @@ exports.login = async (req, res) => {
  */
 exports.forgotPassword = async (req, res) => {
   const { email } = req.body;
-  const genericResponse = {
-    message: 'If an account matches that email address, password reset instructions have been sent.',
-  };
 
   try {
-    // 1. Lookup user
+    // 1. Lookup active, non-deleted user by email
     const [rows] = await pool.query(
-      `SELECT id, email, name FROM users 
+      `SELECT id, email, name, is_active FROM users 
        WHERE LOWER(email) = LOWER(?) AND is_deleted = 0
        LIMIT 1`,
       [email]
     );
 
-    // Anti-enumeration: always return generic response if not found
     if (rows.length === 0) {
-      return res.status(200).json(genericResponse);
+      return res.status(404).json({ error: 'No account found with that email address.' });
     }
 
     const user = rows[0];
+
+    if (user.is_active === 0) {
+      return res.status(403).json({ error: 'Your account has been deactivated. Please contact support.' });
+    }
 
     // 2. Invalidate any existing unused reset tokens for this user
     await pool.query(
@@ -673,7 +681,7 @@ exports.forgotPassword = async (req, res) => {
 
     // 3. Generate secure reset token (for web link) and 6-digit code (for mobile app)
     const rawToken = crypto.randomBytes(32).toString('hex');
-    const numericCode = crypto.randomInt(100000, 999999).toString();
+    const numericCode = crypto.randomInt(100000, 1000000).toString();
 
     const rawTokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
     const codeHash = crypto.createHash('sha256').update(numericCode).digest('hex');
@@ -686,7 +694,11 @@ exports.forgotPassword = async (req, res) => {
       [user.id, rawTokenHash, user.id, codeHash]
     );
 
-    const resetUrl = `${process.env.FRONTEND_URL || 'https://moneylog.com'}/reset-password?token=${rawToken}`;
+    const frontendBaseUrl = (process.env.FRONTEND_URL || 'https://moneylog.com')
+      .split(',')[0]
+      .trim()
+      .replace(/\/$/, '');
+    const resetUrl = `${frontendBaseUrl}/reset-password?token=${rawToken}`;
 
     // 4. Send email via Nodemailer
     sendPasswordResetEmail({
@@ -699,7 +711,9 @@ exports.forgotPassword = async (req, res) => {
       console.warn('[Forgot Password] Notice sending reset email:', err.message);
     });
 
-    return res.status(200).json(genericResponse);
+    return res.status(200).json({
+      message: 'Password reset instructions have been sent to your email address.',
+    });
   } catch (error) {
     console.error('Error during forgotPassword:', error);
     return res.status(500).json({ error: 'Failed to process request. Please try again later.' });
@@ -712,66 +726,88 @@ exports.forgotPassword = async (req, res) => {
  */
 exports.resetPassword = async (req, res) => {
   const { token, newPassword } = req.body;
+  const connection = await pool.getConnection();
 
   try {
     const tokenHash = crypto.createHash('sha256').update(token.trim()).digest('hex');
+    await connection.beginTransaction();
 
-    // 1. Validate token
-    const [tokenRows] = await pool.query(
-      `SELECT * FROM password_reset_tokens 
-       WHERE token_hash = ? AND expires_at > NOW() AND used_at IS NULL
-       LIMIT 1`,
+    // 1. Validate token atomically against an active, non-deleted user
+    const [tokenRows] = await connection.query(
+      `SELECT prt.*, u.email, u.name, u.is_deleted, u.is_active
+       FROM password_reset_tokens prt
+       JOIN users u ON prt.user_id = u.id
+       WHERE prt.token_hash = ? AND prt.expires_at > NOW() AND prt.used_at IS NULL
+       LIMIT 1 FOR UPDATE`,
       [tokenHash]
     );
 
     if (tokenRows.length === 0) {
+      await connection.rollback();
       return res.status(400).json({ error: 'Invalid or expired password reset link/code.' });
     }
 
     const resetRecord = tokenRows[0];
+
+    if (resetRecord.is_deleted === 1) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Account no longer exists.' });
+    }
+
+    if (resetRecord.is_active === 0) {
+      await connection.rollback();
+      return res.status(403).json({ error: 'Your account has been deactivated. Please contact support.' });
+    }
+
     const userId = resetRecord.user_id;
 
     // 2. Hash new password
     const passwordHash = await bcrypt.hash(newPassword, 12);
 
-    // 3. Update password, increment token_version (invalidates ALL existing sessions everywhere)
-    await pool.query(
+    // 3. Invalidate all reset tokens for this user first to prevent replay races
+    const [consumeRes] = await connection.query(
+      'UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL',
+      [userId]
+    );
+    if (consumeRes.affectedRows === 0) {
+      await connection.rollback();
+      return res.status(400).json({ error: 'Invalid or expired password reset link/code.' });
+    }
+
+    // 4. Update password, increment token_version (invalidates ALL existing sessions everywhere)
+    await connection.query(
       `UPDATE users 
        SET password_hash = ?, 
            token_version = token_version + 1,
            failed_login_attempts = 0,
            locked_until = NULL
-       WHERE id = ?`,
+       WHERE id = ? AND is_deleted = 0 AND is_active = 1`,
       [passwordHash, userId]
     );
 
-    // 4. Invalidate all reset tokens for this user
-    await pool.query(
-      'UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL',
-      [userId]
-    );
-
     // 5. Purge all existing refresh tokens for this user across all devices
-    await pool.query('DELETE FROM refresh_tokens WHERE user_id = ?', [userId]);
+    await connection.query('DELETE FROM refresh_tokens WHERE user_id = ?', [userId]);
+
+    await connection.commit();
 
     // 6. Send security alert email
-    const [userRows] = await pool.query('SELECT email, name FROM users WHERE id = ?', [userId]);
-    if (userRows.length > 0) {
-      sendPasswordChangedAlert({
-        to: userRows[0].email,
-        name: userRows[0].name,
-        ipAddress: req.ip,
-      }).catch((err) => {
-        console.warn('[Reset Password] Notice sending alert email:', err.message);
-      });
-    }
+    sendPasswordChangedAlert({
+      to: resetRecord.email,
+      name: resetRecord.name,
+      ipAddress: req.ip,
+    }).catch((err) => {
+      console.warn('[Reset Password] Notice sending alert email:', err.message);
+    });
 
     return res.status(200).json({
       message: 'Your password has been successfully reset. Please log in with your new password.',
     });
   } catch (error) {
+    await connection.rollback();
     console.error('Error during resetPassword:', error);
     return res.status(500).json({ error: 'Failed to reset password. Please try again.' });
+  } finally {
+    connection.release();
   }
 };
 
@@ -785,9 +821,15 @@ exports.changePassword = async (req, res) => {
   const currentSessionId = req.user.sessionId;
 
   try {
-    const [rows] = await pool.query('SELECT password_hash, email, name FROM users WHERE id = ?', [userId]);
-    if (rows.length === 0) {
+    const [rows] = await pool.query(
+      'SELECT password_hash, email, name, is_deleted, is_active FROM users WHERE id = ?',
+      [userId]
+    );
+    if (rows.length === 0 || rows[0].is_deleted === 1) {
       return res.status(401).json({ error: 'User not found' });
+    }
+    if (rows[0].is_active === 0) {
+      return res.status(403).json({ error: 'Account has been deactivated.' });
     }
 
     const user = rows[0];
@@ -973,12 +1015,12 @@ exports.logout = async (req, res) => {
       res.cookie('refreshToken', '', { ...cookieOptions, maxAge: 0 });
     }
 
-    // 2. Delete this specific session by refreshToken hash or sessionId
+    // 2. Delete this specific session by refreshToken hash or authenticated sessionId
     if (refreshToken) {
       const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
       await pool.query('DELETE FROM refresh_tokens WHERE token_hash = ?', [tokenHash]);
-    } else if (sessionId) {
-      await pool.query('DELETE FROM refresh_tokens WHERE id = ?', [sessionId]);
+    } else if (sessionId && userId) {
+      await pool.query('DELETE FROM refresh_tokens WHERE id = ? AND user_id = ?', [sessionId, userId]);
     }
 
     // 3. Delete push token if provided
@@ -1028,10 +1070,14 @@ exports.logoutAll = async (req, res) => {
 };
 
 // ========================================================
-// 4. LEGACY OTP FLOWS (Preserved for backward compatibility)
+// 4. LEGACY OTP FLOWS (Disabled unless ENABLE_SMS_AUTH=true)
 // ========================================================
 
 exports.sendOtp = async (req, res) => {
+  if (process.env.ENABLE_SMS_AUTH !== 'true') {
+    return res.status(410).json({ error: 'SMS OTP login is disabled. Please use email authentication.' });
+  }
+
   let { phone } = req.body;
   phone = phone.replace(/[^+\d]/g, '');
 
@@ -1045,6 +1091,10 @@ exports.sendOtp = async (req, res) => {
 };
 
 exports.verifyOtp = async (req, res) => {
+  if (process.env.ENABLE_SMS_AUTH !== 'true') {
+    return res.status(410).json({ error: 'SMS OTP login is disabled. Please use email authentication.' });
+  }
+
   let { phone, code } = req.body;
   phone = phone.replace(/[^+\d]/g, '');
 
@@ -1071,6 +1121,12 @@ exports.verifyOtp = async (req, res) => {
       await seedDefaultCategories(userRecord.id);
     } else {
       userRecord = rows[0];
+      if (userRecord.is_deleted === 1) {
+        return res.status(403).json({ error: 'Account no longer exists.' });
+      }
+      if (userRecord.is_active === 0) {
+        return res.status(403).json({ error: 'Your account has been deactivated. Please contact support.' });
+      }
     }
 
     const { sessionId, refreshToken } = await createDeviceSession({ userId: userRecord.id, req });

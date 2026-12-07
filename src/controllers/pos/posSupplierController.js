@@ -106,7 +106,11 @@ exports.getSuppliers = async (req, res) => {
  */
 exports.getSupplierById = async (req, res) => {
   const userId = req.user.id;
-  const supplierId = req.params.id;
+  const supplierId = parseInt(req.params.id, 10);
+
+  if (isNaN(supplierId) || supplierId <= 0) {
+    return res.status(400).json({ success: false, error: 'Invalid supplier ID' });
+  }
 
   try {
     await checkTables();
@@ -299,7 +303,10 @@ exports.createSupplier = async (req, res) => {
  */
 exports.updateSupplier = async (req, res) => {
   const userId = req.user.id;
-  const supplierId = req.params.id;
+  const supplierId = parseInt(req.params.id, 10);
+  if (isNaN(supplierId) || supplierId <= 0) {
+    return res.status(400).json({ success: false, error: 'Invalid supplier ID' });
+  }
   const {
     name,
     code,
@@ -404,7 +411,11 @@ exports.updateSupplier = async (req, res) => {
  */
 exports.deleteSupplier = async (req, res) => {
   const userId = req.user.id;
-  const supplierId = req.params.id;
+  const supplierId = parseInt(req.params.id, 10);
+
+  if (isNaN(supplierId) || supplierId <= 0) {
+    return res.status(400).json({ success: false, error: 'Invalid supplier ID' });
+  }
 
   try {
     await checkTables();

@@ -105,6 +105,11 @@ async function processNotificationQueue() {
           await markJobStatus(job.id, 'sent');
         } 
         else if (job.type === 'sms') {
+          if (process.env.ENABLE_SMS_NOTIFICATIONS !== 'true') {
+            console.log(`[Queue Worker] Skipping SMS job ${job.id} - SMS notifications are disabled.`);
+            await markJobStatus(job.id, 'failed');
+            continue;
+          }
           if (!job.phone_number) {
             console.error(`[Queue Worker] Skipping SMS for user ${job.user_id} - No phone number on file`);
             await markJobStatus(job.id, 'failed');

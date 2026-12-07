@@ -1,11 +1,13 @@
 const crypto = require('crypto');
 const { ZodError } = require('zod');
+const { cleanupUploadedFiles } = require('../services/storageService');
 
 /**
  * Global Express Error Handling Middleware (§5.3)
  * Standardizes error shape across the entire API and prevents SQL/internal stack trace leakage.
  */
 const errorHandler = (err, req, res, next) => {
+  cleanupUploadedFiles(req);
   const requestId = req.headers['x-request-id'] || crypto.randomUUID().slice(0, 8);
 
   // Log full stack trace server-side with request ID
@@ -27,8 +29,9 @@ const errorHandler = (err, req, res, next) => {
   // 2. Multer Upload Errors
   if (err.name === 'MulterError') {
     if (err.code === 'LIMIT_FILE_SIZE') {
+      const maxLabel = err.maxMb ? ` Maximum allowed size is ${err.maxMb}MB.` : ' Uploaded file exceeds the maximum allowed size.';
       return res.status(400).json({
-        error: 'File too large. Maximum allowed size is 5MB.',
+        error: `File too large.${maxLabel}`,
         requestId
       });
     }

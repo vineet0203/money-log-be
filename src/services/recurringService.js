@@ -12,9 +12,11 @@ dayjs.extend(timezone);
 function toDateString(d) {
   if (!d) return null;
   if (d instanceof Date) {
-    return d.toISOString().split('T')[0];
+    return isNaN(d.getTime()) ? null : d.toISOString().split('T')[0];
   }
-  return String(d).split('T')[0];
+  const str = String(d).trim().split('T')[0];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return null;
+  return str;
 }
 
 /**
@@ -25,8 +27,16 @@ function toDateString(d) {
  * @param {object} rule - { frequency, interval_count, by_month_day, by_weekday }
  * @returns {string} nextDateStr - 'YYYY-MM-DD'
  */
-function computeNextDate(currentDateStr, rule) {
-  const [y, m, d] = currentDateStr.split('-').map(Number);
+function computeNextDate(currentDateStr, rule = {}) {
+  const normalized = toDateString(currentDateStr);
+  if (!normalized) {
+    throw new Error('Invalid date provided for recurrence calculation');
+  }
+  const [y, m, d] = normalized.split('-').map(Number);
+  const checkDt = new Date(Date.UTC(y, m - 1, d));
+  if (checkDt.getUTCFullYear() !== y || checkDt.getUTCMonth() !== m - 1 || checkDt.getUTCDate() !== d) {
+    throw new Error('Invalid calendar date provided for recurrence calculation');
+  }
   const interval = Math.max(1, parseInt(rule.interval_count, 10) || 1);
   const freq = (rule.frequency || 'monthly').toLowerCase();
 
@@ -153,8 +163,9 @@ function previewNextDates(rule, count = 3, userTimezone = 'UTC') {
  * @param {number} horizonDays - default 90
  * @param {number} minOccurrences - default 3
  * @param {object} db - pool or active transaction connection
+ * @param {string|null} userTimezone - IANA timezone for accurate local-midnight boundaries
  */
-async function materializeOccurrencesForSubscription(subscription, horizonDays = 90, minOccurrences = 3, db = pool) {
+async function materializeOccurrencesForSubscription(subscription, horizonDays = 90, minOccurrences = 3, db = pool, userTimezone = null) {
   if (subscription.status !== 'active') {
     return { created: 0, generatedThrough: subscription.generated_through };
   }
@@ -171,16 +182,22 @@ async function materializeOccurrencesForSubscription(subscription, horizonDays =
   const existingTotalCount = existingRows.length;
   const lastExistingDate = existingRows.length > 0 ? toDateString(existingRows[existingRows.length - 1].due_date) : null;
 
-  // Horizon cutoff date (90 days from today)
-  const today = new Date();
-  const horizonDate = new Date(today.getTime() + (horizonDays * 24 * 60 * 60 * 1000)).toISOString().split('T')[0];
+  // Evaluate horizon in the user's configured timezone (fallback UTC)
+  const tz = userTimezone || subscription.timezone || 'UTC';
+  let nowInTz;
+  try {
+    nowInTz = dayjs().tz(tz);
+  } catch {
+    nowInTz = dayjs().utc();
+  }
+  const todayStr = nowInTz.format('YYYY-MM-DD');
+  const horizonDate = nowInTz.add(horizonDays, 'day').format('YYYY-MM-DD');
 
   const endMode = subscription.end_mode || 'never';
   const endDate = endMode === 'on_date' && subscription.end_date ? toDateString(subscription.end_date) : null;
   const totalAllowed = endMode === 'after_n' && subscription.occurrences_total ? subscription.occurrences_total : Infinity;
 
   // Count existing future pending occurrences (due_date >= today and status in ('due', 'missed'))
-  const todayStr = today.toISOString().split('T')[0];
   const existingFuturePendingCount = existingRows.filter(
     r => toDateString(r.due_date) >= todayStr && (r.status === 'due' || r.status === 'missed')
   ).length;
@@ -252,6 +269,66 @@ async function materializeOccurrencesForSubscription(subscription, horizonDays =
   };
 }
 
+async function autoPostDueOccurrence(sub, occId) {
+  const txConn = await pool.getConnection();
+  try {
+    await txConn.beginTransaction();
+
+    const [lockedOccs] = await txConn.query(
+      `SELECT * FROM recurring_occurrences
+       WHERE id = ? AND recurring_id = ? AND status = 'due'
+       FOR UPDATE`,
+      [occId, sub.id]
+    );
+
+    if (lockedOccs.length === 0) {
+      await txConn.rollback();
+      return;
+    }
+
+    const occ = lockedOccs[0];
+    const [txResult] = await txConn.query(
+      `INSERT INTO transactions (user_id, subscription_id, title, subtitle, amount, type, date, category_id, description)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        sub.user_id,
+        sub.id,
+        sub.name,
+        'Subscription auto-post',
+        occ.amount,
+        sub.type || 'expense',
+        occ.due_date,
+        sub.category_id,
+        `Auto-posted occurrence for ${sub.name} on ${toDateString(occ.due_date) || occ.due_date}`,
+      ]
+    );
+
+    const [occUpd] = await txConn.query(
+      `UPDATE recurring_occurrences
+       SET status = 'paid', transaction_id = ?, paid_at = NOW()
+       WHERE id = ? AND status = 'due'`,
+      [txResult.insertId, occ.id]
+    );
+
+    if (occUpd.affectedRows === 0) {
+      await txConn.rollback();
+      return;
+    }
+
+    await txConn.commit();
+    console.log(`[Recurring Engine] Auto-posted tx ${txResult.insertId} for rule #${sub.id} on ${occ.due_date}`);
+  } catch (txErr) {
+    try {
+      await txConn.rollback();
+    } catch (_) {
+      // ignore rollback failure
+    }
+    console.error(`[Recurring Engine] Failed to auto-post occurrence #${occId}:`, txErr);
+  } finally {
+    txConn.release();
+  }
+}
+
 /**
  * Hourly Cron Worker for Recurring Transactions Engine (§2.2, §2.3)
  * 1. Materializes occurrences up to 90 days for all active subscriptions.
@@ -263,71 +340,45 @@ async function processRecurringJob() {
   const connection = await pool.getConnection();
 
   try {
-    // Fetch all active subscriptions with user timezone
+    // Fetch all active subscriptions for active non-deleted users with user timezone
     const [subscriptions] = await connection.query(`
       SELECT s.*, u.timezone, u.name as user_name
       FROM subscriptions s
       JOIN users u ON s.user_id = u.id
       WHERE s.status = 'active'
+        AND u.is_deleted = 0
+        AND u.is_active = 1
     `);
 
     console.log(`[Recurring Engine] Processing ${subscriptions.length} active recurring rules...`);
 
     for (const sub of subscriptions) {
       const userTz = sub.timezone || 'UTC';
-      const userToday = dayjs().tz(userTz).format('YYYY-MM-DD');
-
-      // 1. Materialize occurrences up to horizon
+      let userToday;
       try {
-        await materializeOccurrencesForSubscription(sub, 90, 3, connection);
+        userToday = dayjs().tz(userTz).format('YYYY-MM-DD');
+      } catch {
+        userToday = dayjs().utc().format('YYYY-MM-DD');
+      }
+
+      // 1. Materialize occurrences up to horizon using user's timezone
+      try {
+        await materializeOccurrencesForSubscription(sub, 90, 3, connection, userTz);
       } catch (err) {
         console.error(`[Recurring Engine] Error materializing for subscription ${sub.id}:`, err);
       }
 
-      // 2. Auto-Post: If auto_post is enabled, post transactions for occurrences where due_date <= userToday
+      // 2. Auto-Post: Isolate each transaction on its own locked connection
       if (sub.auto_post) {
         const [dueOccs] = await connection.query(
-          `SELECT * FROM recurring_occurrences 
+          `SELECT id FROM recurring_occurrences
            WHERE recurring_id = ? AND status = 'due' AND due_date <= ?
            ORDER BY due_date ASC`,
           [sub.id, userToday]
         );
 
         for (const occ of dueOccs) {
-          try {
-            await connection.beginTransaction();
-
-            // Insert transaction
-            const [txResult] = await connection.query(
-              `INSERT INTO transactions (user_id, subscription_id, title, subtitle, amount, type, date, category_id, description)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              [
-                sub.user_id,
-                sub.id,
-                sub.name,
-                'Subscription auto-post',
-                occ.amount,
-                sub.type || 'expense',
-                occ.due_date,
-                sub.category_id,
-                `Auto-posted occurrence for ${sub.name} on ${occ.due_date}`
-              ]
-            );
-
-            // Update occurrence
-            await connection.query(
-              `UPDATE recurring_occurrences 
-               SET status = 'paid', transaction_id = ?, paid_at = NOW() 
-               WHERE id = ?`,
-              [txResult.insertId, occ.id]
-            );
-
-            await connection.commit();
-            console.log(`[Recurring Engine] Auto-posted tx ${txResult.insertId} for rule #${sub.id} on ${occ.due_date}`);
-          } catch (txErr) {
-            await connection.rollback();
-            console.error(`[Recurring Engine] Failed to auto-post occurrence #${occ.id}:`, txErr);
-          }
+          await autoPostDueOccurrence(sub, occ.id);
         }
       }
 

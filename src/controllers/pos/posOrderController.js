@@ -13,13 +13,13 @@ async function generateOrderNumber(connection, userId) {
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   let orderNumber = `INV-${10000 + nextSeq}`;
 
-  // Ensure uniqueness
+  // Ensure uniqueness even across deletions/concurrent requests
   const [exists] = await connection.query(
     'SELECT id FROM pos_orders WHERE user_id = ? AND order_number = ?',
     [userId, orderNumber]
   );
   if (exists.length > 0) {
-    orderNumber = `INV-${dateStr}-${nextSeq}`;
+    orderNumber = `INV-${dateStr}-${nextSeq}-${Math.floor(100 + Math.random() * 900)}`;
   }
 
   return orderNumber;
@@ -90,6 +90,20 @@ exports.createOrder = async (req, res) => {
     const validated = createOrderSchema.parse(req.body);
 
     await connection.beginTransaction();
+
+    // Verify all product variants exist and belong to the authenticated user before creating order
+    const uniqueVariantIds = [...new Set(validated.items.map((item) => item.variant_id))];
+    const [ownedVariants] = await connection.query(
+      'SELECT id FROM pos_product_variants WHERE id IN (?) AND user_id = ?',
+      [uniqueVariantIds, userId]
+    );
+    if (ownedVariants.length !== uniqueVariantIds.length) {
+      await connection.rollback();
+      return res.status(404).json({
+        success: false,
+        error: 'One or more product variants were not found or do not belong to your store.',
+      });
+    }
 
     const orderNumber = await generateOrderNumber(connection, userId);
     const orderDate = new Date().toISOString().slice(0, 10); // YYYY-MM-DD

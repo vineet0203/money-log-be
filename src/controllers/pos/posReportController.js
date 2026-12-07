@@ -1,13 +1,17 @@
 const { pool } = require('../../config/db');
+const { normalizeCalendarDate } = require('../../validations/commonValidation');
 
 /**
  * Build SQL date filter condition based on preset or custom dates
  */
 function buildDateCondition(preset, field = 'o.created_at', customStart = null, customEnd = null) {
-  if (customStart && customEnd) {
+  const safeStart = customStart ? normalizeCalendarDate(String(customStart)) : null;
+  const safeEnd = customEnd ? normalizeCalendarDate(String(customEnd)) : null;
+
+  if (safeStart && safeEnd) {
     return {
       sql: ` AND ${field} BETWEEN ? AND ?`,
-      params: [`${customStart} 00:00:00`, `${customEnd} 23:59:59`]
+      params: [`${safeStart} 00:00:00`, `${safeEnd} 23:59:59`]
     };
   }
 
@@ -739,7 +743,7 @@ exports.getPurchaseReport = async (req, res) => {
     const [billStats] = await pool.query(
       `SELECT 
         COUNT(*) as total_purchases,
-        COALESCE(SUM(b.total_amount), 0) as total_spend
+        COALESCE(SUM(COALESCE(NULLIF(b.grand_total, 0), b.total_amount, 0)), 0) as total_spend
        FROM pos_purchase_bills b
        WHERE b.user_id = ? ${dateCondBills.sql}`,
       [userId, ...dateCondBills.params]
@@ -765,14 +769,14 @@ exports.getPurchaseReport = async (req, res) => {
       `SELECT 
         s.name as supplier,
         COUNT(b.id) as po_count,
-        COALESCE(SUM(b.total_amount), 0) as total_spend,
+        COALESCE(SUM(COALESCE(NULLIF(b.grand_total, 0), b.total_amount, 0)), 0) as total_spend,
         COALESCE(SUM(b.balance_due), 0) as pending_amount
        FROM pos_suppliers s
        LEFT JOIN pos_purchase_bills b ON b.supplier_id = s.id AND b.user_id = s.user_id ${dateCondBills.sql}
        WHERE s.user_id = ? AND s.is_active = 1
        GROUP BY s.id, s.name
        ORDER BY total_spend DESC`,
-      [userId, ...dateCondBills.params, userId]
+      [...dateCondBills.params, userId]
     );
 
     const supplierSpend = supplierRows.map(r => {
@@ -795,7 +799,7 @@ exports.getPurchaseReport = async (req, res) => {
         b.bill_number as po_number,
         COALESCE(s.name, 'Direct Vendor') as supplier,
         DATE_FORMAT(b.bill_date, '%Y-%m-%d') as date,
-        b.total_amount as total_cost,
+        COALESCE(NULLIF(b.grand_total, 0), b.total_amount, 0) as total_cost,
         b.status as payment_status
        FROM pos_purchase_bills b
        LEFT JOIN pos_suppliers s ON s.id = b.supplier_id

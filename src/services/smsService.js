@@ -9,8 +9,8 @@ let client = null;
 
 if (accountSid && authToken) {
   client = twilio(accountSid, authToken);
-} else {
-  console.warn('[Twilio SMS Service] Credentials not fully configured. SMS functionality will be disabled or simulated.');
+} else if (process.env.ENABLE_SMS_AUTH === 'true' || process.env.ENABLE_SMS_NOTIFICATIONS === 'true') {
+  console.warn('[Twilio SMS Service] Credentials not fully configured. SMS functionality will be unavailable.');
 }
 
 /**
@@ -20,9 +20,12 @@ if (accountSid && authToken) {
  * @returns {Promise<any>}
  */
 const sendSMS = async (to, body) => {
+  if (process.env.ENABLE_SMS_NOTIFICATIONS !== 'true') {
+    return { disabled: true };
+  }
+
   if (!client) {
-    console.warn(`[Twilio SMS Simulated] To: ${to} | Message: "${body}"`);
-    return { simulated: true, to, body };
+    throw new Error('[SMS Service] Twilio SMS client is not configured');
   }
 
   if (!to) {
@@ -49,9 +52,12 @@ const sendSMS = async (to, body) => {
  * @returns {Promise<{ status: string, sid?: string, simulated?: boolean }>}
  */
 const sendPhoneVerificationOtp = async (phone) => {
-  if (process.env.NODE_ENV === 'development' || !client || !verifyServiceSid) {
-    console.log(`[Twilio SMS Simulated] OTP sent to ${phone}`);
-    return { status: 'pending', simulated: true };
+  if (process.env.ENABLE_SMS_AUTH !== 'true') {
+    throw new Error('[SMS Service] Phone OTP authentication is disabled.');
+  }
+
+  if (!client || !verifyServiceSid) {
+    throw new Error('[SMS Service] Twilio Verify service is not configured.');
   }
 
   const verification = await client.verify.v2
@@ -71,8 +77,12 @@ const sendPhoneVerificationOtp = async (phone) => {
  * @returns {Promise<boolean>}
  */
 const verifyPhoneOtpCode = async (phone, code) => {
-  if (process.env.NODE_ENV === 'development' || !client || !verifyServiceSid) {
-    return code === '123456';
+  if (process.env.ENABLE_SMS_AUTH !== 'true') {
+    throw new Error('[SMS Service] Phone OTP authentication is disabled.');
+  }
+
+  if (!client || !verifyServiceSid) {
+    throw new Error('[SMS Service] Twilio Verify service is not configured.');
   }
 
   const check = await client.verify.v2

@@ -21,8 +21,8 @@ const plaidClient = new PlaidApi(configuration);
  * Only works in sandbox environment.
  */
 exports.fireWebhook = async (req, res) => {
-  if (process.env.PLAID_ENV !== 'sandbox') {
-    return res.status(403).json({ error: 'This endpoint is only available in sandbox environment' });
+  if (process.env.NODE_ENV === 'production' || process.env.PLAID_ENV !== 'sandbox') {
+    return res.status(403).json({ error: 'This endpoint is disabled in production and only available in non-production sandbox environments' });
   }
 
   const { item_id, webhook_code } = req.body;

@@ -1,5 +1,17 @@
 const { pool } = require('../../config/db');
 const { ensureSupplierTablesExist } = require('../../database/posSupplierTables');
+const { normalizeCalendarDate } = require('../../validations/commonValidation');
+
+const VALID_PAYMENT_MODES = new Set(['Bank Transfer', 'UPI', 'Cheque', 'Cash', 'Card']);
+const MAX_DECIMAL_14_2 = 999999999999.99;
+
+function parseOptionalDate(rawVal, defaultValue = null) {
+  if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') {
+    return { valid: true, value: defaultValue };
+  }
+  const normalized = normalizeCalendarDate(String(rawVal));
+  return normalized ? { valid: true, value: normalized } : { valid: false, value: null };
+}
 
 let tablesEnsured = false;
 async function checkTables() {
@@ -181,7 +193,11 @@ exports.getPurchaseOrders = async (req, res) => {
 
 exports.getPurchaseOrderById = async (req, res) => {
   const userId = req.user.id;
-  const poId = req.params.id;
+  const poId = parseInt(req.params.id, 10);
+
+  if (isNaN(poId) || poId <= 0) {
+    return res.status(400).json({ success: false, error: 'Invalid Purchase Order ID' });
+  }
 
   try {
     await checkTables();
@@ -278,12 +294,21 @@ exports.createPurchaseOrder = async (req, res) => {
     notes = ''
   } = req.body;
 
-  if (!supplierId) {
-    return res.status(400).json({ success: false, error: 'Supplier is required.' });
+  if (!supplierId || isNaN(parseInt(supplierId, 10)) || parseInt(supplierId, 10) <= 0) {
+    return res.status(400).json({ success: false, error: 'Valid supplier is required.' });
   }
 
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ success: false, error: 'At least one line item is required.' });
+  }
+
+  const parsedOrderDate = parseOptionalDate(orderDate, new Date().toISOString().split('T')[0]);
+  if (!parsedOrderDate.valid) {
+    return res.status(400).json({ success: false, error: 'Invalid orderDate. Expected YYYY-MM-DD.' });
+  }
+  const parsedExpectedDate = parseOptionalDate(expectedDeliveryDate, null);
+  if (!parsedExpectedDate.valid) {
+    return res.status(400).json({ success: false, error: 'Invalid expectedDeliveryDate. Expected YYYY-MM-DD.' });
   }
 
   const connection = await pool.getConnection();
@@ -291,6 +316,16 @@ exports.createPurchaseOrder = async (req, res) => {
   try {
     await checkTables();
     await connection.beginTransaction();
+
+    // Verify supplier ownership
+    const [supRows] = await connection.query(
+      'SELECT id FROM pos_suppliers WHERE id = ? AND user_id = ? AND is_active = 1',
+      [supplierId, userId]
+    );
+    if (supRows.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ success: false, error: 'Supplier not found or inactive.' });
+    }
 
     const poNumber = await generateNumber(connection, userId, 'pos_purchase_orders', 'PO', 'po_number');
 
@@ -322,6 +357,19 @@ exports.createPurchaseOrder = async (req, res) => {
       };
     });
 
+    // Verify variant ownership for any referenced variants
+    const poVariantIds = [...new Set(validatedItems.map(i => i.variantId).filter(id => Number.isInteger(id) && id > 0))];
+    if (poVariantIds.length > 0) {
+      const [ownedVars] = await connection.query(
+        'SELECT id FROM pos_product_variants WHERE id IN (?) AND user_id = ?',
+        [poVariantIds, userId]
+      );
+      if (ownedVars.length !== poVariantIds.length) {
+        await connection.rollback();
+        return res.status(404).json({ success: false, error: 'One or more product variants not found or unauthorized.' });
+      }
+    }
+
     const numShipping = Math.max(0, parseFloat(shippingFee) || 0);
     const numDiscount = Math.max(0, parseFloat(discountAmount) || 0);
     const totalCost = Math.max(0, subtotal + taxTotal + numShipping - numDiscount);
@@ -336,8 +384,8 @@ exports.createPurchaseOrder = async (req, res) => {
         userId,
         poNumber,
         supplierId,
-        orderDate || new Date().toISOString().split('T')[0],
-        expectedDeliveryDate || null,
+        parsedOrderDate.value,
+        parsedExpectedDate.value,
         subtotal,
         taxTotal,
         numShipping,
@@ -392,8 +440,12 @@ exports.createPurchaseOrder = async (req, res) => {
 
 exports.updatePOStatus = async (req, res) => {
   const userId = req.user.id;
-  const poId = req.params.id;
+  const poId = parseInt(req.params.id, 10);
   const { status } = req.body;
+
+  if (isNaN(poId) || poId <= 0) {
+    return res.status(400).json({ success: false, error: 'Invalid Purchase Order ID.' });
+  }
 
   const validStatuses = ['Draft', 'Ordered', 'Partial', 'Received', 'Cancelled'];
   if (!validStatuses.includes(status)) {
@@ -505,12 +557,22 @@ exports.createPurchaseBill = async (req, res) => {
     notes = ''
   } = req.body;
 
-  if (!supplierId) {
-    return res.status(400).json({ success: false, error: 'Supplier is required.' });
+  if (!supplierId || isNaN(parseInt(supplierId, 10)) || parseInt(supplierId, 10) <= 0) {
+    return res.status(400).json({ success: false, error: 'Valid supplier is required.' });
   }
 
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ success: false, error: 'At least one line item is required.' });
+  }
+
+  const todayFallback = new Date().toISOString().split('T')[0];
+  const parsedBillDate = parseOptionalDate(billDate, todayFallback);
+  if (!parsedBillDate.valid) {
+    return res.status(400).json({ success: false, error: 'Invalid billDate. Expected YYYY-MM-DD.' });
+  }
+  const parsedDueDate = parseOptionalDate(dueDate, todayFallback);
+  if (!parsedDueDate.valid) {
+    return res.status(400).json({ success: false, error: 'Invalid dueDate. Expected YYYY-MM-DD.' });
   }
 
   const connection = await pool.getConnection();
@@ -518,6 +580,28 @@ exports.createPurchaseBill = async (req, res) => {
   try {
     await checkTables();
     await connection.beginTransaction();
+
+    // Verify supplier ownership
+    const [supRows] = await connection.query(
+      'SELECT id FROM pos_suppliers WHERE id = ? AND user_id = ? AND is_active = 1',
+      [supplierId, userId]
+    );
+    if (supRows.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ success: false, error: 'Supplier not found or inactive.' });
+    }
+
+    const parsedPoId = poId ? parseInt(poId, 10) : null;
+    if (parsedPoId) {
+      const [poRows] = await connection.query(
+        'SELECT id FROM pos_purchase_orders WHERE id = ? AND user_id = ?',
+        [parsedPoId, userId]
+      );
+      if (poRows.length === 0) {
+        await connection.rollback();
+        return res.status(404).json({ success: false, error: 'Purchase Order not found or unauthorized.' });
+      }
+    }
 
     const billNumber = await generateNumber(connection, userId, 'pos_purchase_bills', 'BILL', 'bill_number');
 
@@ -548,29 +632,42 @@ exports.createPurchaseBill = async (req, res) => {
       };
     });
 
+    const billVariantIds = [...new Set(validatedItems.map(i => i.variantId).filter(id => Number.isInteger(id) && id > 0))];
+    if (billVariantIds.length > 0) {
+      const [ownedVars] = await connection.query(
+        'SELECT id FROM pos_product_variants WHERE id IN (?) AND user_id = ?',
+        [billVariantIds, userId]
+      );
+      if (ownedVars.length !== billVariantIds.length) {
+        await connection.rollback();
+        return res.status(404).json({ success: false, error: 'One or more product variants not found or unauthorized.' });
+      }
+    }
+
     const numShipping = Math.max(0, parseFloat(shippingFee) || 0);
     const numDiscount = Math.max(0, parseFloat(discountAmount) || 0);
     const grandTotal = Math.max(0, subtotal + taxTotal + numShipping - numDiscount);
 
-    // 1. Create Purchase Bill
+    // 1. Create Purchase Bill (populate both grand_total and total_amount for consistency across reports)
     const [billResult] = await connection.query(
       `INSERT INTO pos_purchase_bills (
         user_id, bill_number, supplier_invoice_no, po_id, supplier_id,
         bill_date, due_date, subtotal, tax_total, shipping_fee, discount_amount,
-        grand_total, paid_amount, balance_due, status, items_json, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, 'Unpaid', ?, ?)`,
+        grand_total, total_amount, paid_amount, balance_due, status, items_json, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, 'Unpaid', ?, ?)`,
       [
         userId,
         billNumber,
         supplierInvoiceNo || null,
-        poId ? parseInt(poId, 10) : null,
+        parsedPoId,
         supplierId,
-        billDate || new Date().toISOString().split('T')[0],
-        dueDate || new Date().toISOString().split('T')[0],
+        parsedBillDate.value,
+        parsedDueDate.value,
         subtotal,
         taxTotal,
         numShipping,
         numDiscount,
+        grandTotal,
         grandTotal,
         grandTotal,
         JSON.stringify(validatedItems),
@@ -701,12 +798,17 @@ exports.processGoodsReceiving = async (req, res) => {
     items
   } = req.body;
 
-  if (!supplierId) {
-    return res.status(400).json({ success: false, error: 'Supplier ID is required.' });
+  if (!supplierId || isNaN(parseInt(supplierId, 10)) || parseInt(supplierId, 10) <= 0) {
+    return res.status(400).json({ success: false, error: 'Valid supplier ID is required.' });
   }
 
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ success: false, error: 'Received items list cannot be empty.' });
+  }
+
+  const parsedReceivedDate = parseOptionalDate(receivedDate, new Date().toISOString().split('T')[0]);
+  if (!parsedReceivedDate.valid) {
+    return res.status(400).json({ success: false, error: 'Invalid receivedDate. Expected YYYY-MM-DD.' });
   }
 
   const connection = await pool.getConnection();
@@ -714,6 +816,28 @@ exports.processGoodsReceiving = async (req, res) => {
   try {
     await checkTables();
     await connection.beginTransaction();
+
+    // Verify supplier ownership
+    const [supRows] = await connection.query(
+      'SELECT id FROM pos_suppliers WHERE id = ? AND user_id = ? AND is_active = 1',
+      [supplierId, userId]
+    );
+    if (supRows.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ success: false, error: 'Supplier not found or inactive.' });
+    }
+
+    const parsedPoId = poId ? parseInt(poId, 10) : null;
+    if (parsedPoId) {
+      const [poRows] = await connection.query(
+        'SELECT id FROM pos_purchase_orders WHERE id = ? AND user_id = ?',
+        [parsedPoId, userId]
+      );
+      if (poRows.length === 0) {
+        await connection.rollback();
+        return res.status(404).json({ success: false, error: 'Purchase Order not found or unauthorized.' });
+      }
+    }
 
     const grnNumber = await generateNumber(connection, userId, 'pos_goods_receipts', 'GRN', 'grn_number');
 
@@ -725,10 +849,22 @@ exports.processGoodsReceiving = async (req, res) => {
       const receivedQty = Math.max(0, parseFloat(item.receivedQty) || 0);
       if (receivedQty <= 0) continue;
 
+      const parsedVariantId = item.variantId ? parseInt(item.variantId, 10) : null;
+      if (parsedVariantId) {
+        const [ownedVar] = await connection.query(
+          'SELECT id FROM pos_product_variants WHERE id = ? AND user_id = ?',
+          [parsedVariantId, userId]
+        );
+        if (ownedVar.length === 0) {
+          await connection.rollback();
+          return res.status(404).json({ success: false, error: 'Product variant not found or unauthorized.' });
+        }
+      }
+
       totalUnitsReceived += receivedQty;
 
       validatedItems.push({
-        variantId: item.variantId ? parseInt(item.variantId, 10) : null,
+        variantId: parsedVariantId,
         poItemId: item.poItemId ? parseInt(item.poItemId, 10) : null,
         sku: item.sku,
         itemName: item.itemName,
@@ -739,22 +875,22 @@ exports.processGoodsReceiving = async (req, res) => {
       });
 
       // RESTOCK variant stock in MySQL
-      if (item.variantId) {
+      if (parsedVariantId) {
         await connection.query(
           `UPDATE pos_product_variants 
            SET stock_quantity = stock_quantity + ?
            WHERE id = ? AND user_id = ?`,
-          [receivedQty, item.variantId, userId]
+          [receivedQty, parsedVariantId, userId]
         );
       }
 
       // Update received_qty in pos_po_items if tied to PO
-      if (item.poItemId) {
+      if (item.poItemId && parsedPoId) {
         await connection.query(
           `UPDATE pos_po_items 
            SET received_qty = received_qty + ?
            WHERE id = ? AND po_id = ?`,
-          [receivedQty, item.poItemId, poId]
+          [receivedQty, item.poItemId, parsedPoId]
         );
       }
     }
@@ -777,7 +913,7 @@ exports.processGoodsReceiving = async (req, res) => {
         grnNumber,
         poId ? parseInt(poId, 10) : null,
         supplierId,
-        receivedDate || new Date().toISOString().split('T')[0],
+        parsedReceivedDate.value,
         carrier || null,
         trackingNumber || null,
         itemsSummary,
@@ -892,9 +1028,21 @@ exports.recordSupplierPayment = async (req, res) => {
     notes = ''
   } = req.body;
 
-  const numAmount = parseFloat(amount);
-  if (!supplierId || isNaN(numAmount) || numAmount <= 0) {
-    return res.status(400).json({ success: false, error: 'Valid supplier ID and positive payment amount are required.' });
+  const numAmount = Number(amount);
+  if (!supplierId || isNaN(parseInt(supplierId, 10)) || parseInt(supplierId, 10) <= 0 || !Number.isFinite(numAmount) || numAmount <= 0 || numAmount > MAX_DECIMAL_14_2) {
+    return res.status(400).json({ success: false, error: 'Valid supplier ID and positive payment amount within range are required.' });
+  }
+
+  if (!VALID_PAYMENT_MODES.has(paymentMode)) {
+    return res.status(400).json({
+      success: false,
+      error: 'Invalid paymentMode. Must be one of: Bank Transfer, UPI, Cheque, Cash, Card.',
+    });
+  }
+
+  const parsedPaymentDate = parseOptionalDate(paymentDate, new Date().toISOString().split('T')[0]);
+  if (!parsedPaymentDate.valid) {
+    return res.status(400).json({ success: false, error: 'Invalid paymentDate. Expected YYYY-MM-DD.' });
   }
 
   const connection = await pool.getConnection();
@@ -902,6 +1050,30 @@ exports.recordSupplierPayment = async (req, res) => {
   try {
     await checkTables();
     await connection.beginTransaction();
+
+    // Verify supplier ownership
+    const [supRows] = await connection.query(
+      'SELECT id FROM pos_suppliers WHERE id = ? AND user_id = ? AND is_active = 1',
+      [supplierId, userId]
+    );
+    if (supRows.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ success: false, error: 'Supplier not found or inactive.' });
+    }
+
+    const parsedBillId = billId ? parseInt(billId, 10) : null;
+    let targetBill = null;
+    if (parsedBillId) {
+      const [bills] = await connection.query(
+        'SELECT grand_total, total_amount, paid_amount FROM pos_purchase_bills WHERE id = ? AND user_id = ? AND supplier_id = ?',
+        [parsedBillId, userId, supplierId]
+      );
+      if (bills.length === 0) {
+        await connection.rollback();
+        return res.status(404).json({ success: false, error: 'Purchase bill not found for this supplier.' });
+      }
+      targetBill = bills[0];
+    }
 
     const paymentNumber = await generateNumber(connection, userId, 'pos_supplier_payments', 'PAY', 'payment_number');
 
@@ -915,9 +1087,9 @@ exports.recordSupplierPayment = async (req, res) => {
         userId,
         paymentNumber,
         supplierId,
-        billId ? parseInt(billId, 10) : null,
+        parsedBillId,
         numAmount,
-        paymentDate || new Date().toISOString().split('T')[0],
+        parsedPaymentDate.value,
         paymentMode,
         referenceNumber || `REF-${Date.now().toString().slice(-6)}`,
         notes || null
@@ -933,25 +1105,18 @@ exports.recordSupplierPayment = async (req, res) => {
     );
 
     // 3. If tied to a specific bill, update bill paid_amount and balance_due
-    if (billId) {
-      const [bills] = await connection.query(
-        'SELECT grand_total, paid_amount FROM pos_purchase_bills WHERE id = ? AND user_id = ?',
-        [billId, userId]
+    if (targetBill) {
+      const total = Number(targetBill.grand_total || targetBill.total_amount || 0);
+      const newPaid = Number(targetBill.paid_amount) + numAmount;
+      const newDue = Math.max(0, total - newPaid);
+      const newStatus = newDue <= 0.01 ? 'Paid' : 'Partial';
+
+      await connection.query(
+        `UPDATE pos_purchase_bills 
+         SET paid_amount = ?, balance_due = ?, status = ?
+         WHERE id = ? AND user_id = ?`,
+        [newPaid, newDue, newStatus, parsedBillId, userId]
       );
-
-      if (bills.length > 0) {
-        const total = Number(bills[0].grand_total);
-        const newPaid = Number(bills[0].paid_amount) + numAmount;
-        const newDue = Math.max(0, total - newPaid);
-        const newStatus = newDue <= 0.01 ? 'Paid' : 'Partial';
-
-        await connection.query(
-          `UPDATE pos_purchase_bills 
-           SET paid_amount = ?, balance_due = ?, status = ?
-           WHERE id = ? AND user_id = ?`,
-          [newPaid, newDue, newStatus, billId, userId]
-        );
-      }
     }
 
     await connection.commit();

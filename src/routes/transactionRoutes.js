@@ -10,6 +10,7 @@ const {
   updateTransactionSchema,
   transactionIdParamSchema,
   listTransactionsQuerySchema,
+  getTransactionStatsQuerySchema,
 } = require('../validations/transactions/transactionValidation');
 
 const { getUploadMiddleware } = require('../services/storageService');
@@ -19,7 +20,7 @@ const upload = getUploadMiddleware('receipts', 5);
 
 router.use(verifyToken);
 
-router.get('/stats', transactionController.getStats);
+router.get('/stats', validate(getTransactionStatsQuerySchema), transactionController.getStats);
 router.get('/', validate(listTransactionsQuerySchema), transactionController.getTransactions);
 router.post('/', upload.single('receipt'), validate(createTransactionSchema), transactionController.createTransaction);
 router.get('/:id', validate(transactionIdParamSchema), transactionController.getTransactionById);

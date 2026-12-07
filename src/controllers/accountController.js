@@ -2,8 +2,8 @@ const { pool } = require('../config/db');
 
 exports.getAccounts = async (req, res) => {
   try {
-    const limit = parseInt(req.query.limit) || 10;
-    const page  = parseInt(req.query.page)  || 1;
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 10));
+    const page  = Math.max(1, parseInt(req.query.page, 10) || 1);
     const offset = (page - 1) * limit;
 
     const [[{ total }]] = await pool.query(
@@ -152,12 +152,19 @@ exports.bulkDeleteAccounts = async (req, res) => {
     return res.status(400).json({ error: 'Valid account IDs array is required' });
   }
 
+  const cleanIds = ids
+    .map((id) => parseInt(id, 10))
+    .filter((id) => Number.isInteger(id) && id > 0);
+  if (cleanIds.length === 0) {
+    return res.status(400).json({ error: 'Valid positive account IDs are required' });
+  }
+
   try {
     // Delete multiple accounts that belong to the user
-    const placeholders = ids.map(() => '?').join(',');
+    const placeholders = cleanIds.map(() => '?').join(',');
     const [result] = await pool.query(
       `DELETE FROM accounts WHERE user_id = ? AND id IN (${placeholders})`,
-      [req.user.id, ...ids]
+      [req.user.id, ...cleanIds]
     );
 
     // Clean up orphaned Plaid items if all accounts for an institution are deleted
@@ -184,8 +191,8 @@ exports.bulkDeleteAccounts = async (req, res) => {
 
 exports.getAccountTransactions = async (req, res) => {
   const { id } = req.params;
-  const limit  = parseInt(req.query.limit) || 10;
-  const page   = parseInt(req.query.page)  || 1;
+  const limit  = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 10));
+  const page   = Math.max(1, parseInt(req.query.page, 10) || 1);
   const offset = (page - 1) * limit;
 
   try {

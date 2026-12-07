@@ -1,5 +1,9 @@
 const { pool } = require('../config/db');
-const { deleteFile, buildPublicUrl, getRelativeKey } = require('../services/storageService');
+const { deleteFile, cleanupUploadedFiles, buildPublicUrl, getRelativeKey } = require('../services/storageService');
+const {
+  MAX_DECIMAL_10_2,
+  normalizeCalendarDate,
+} = require('../validations/commonValidation');
 const {
   previewNextDates,
   materializeOccurrencesForSubscription,
@@ -411,8 +415,10 @@ exports.getSubscriptionStats = async (req, res) => {
 
 exports.getSubscriptions = async (req, res) => {
   try {
-    const limit = parseInt(req.query.limit) || 8;
-    const page = parseInt(req.query.page) || 1;
+    const parsedLimit = parseInt(req.query.limit, 10);
+    const limit = Math.min(100, Math.max(1, Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 8));
+    const parsedPage = parseInt(req.query.page, 10);
+    const page = Math.max(1, Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1);
     const offset = (page - 1) * limit;
     const status = req.query.status;
     const category_id = req.query.category_id;
@@ -488,28 +494,55 @@ exports.addSubscription = async (req, res) => {
     is_reminder_on, reminder_days, is_sms_enabled, is_email_enabled, is_push_enabled
   } = req.body;
 
-  if (!name || !amount || !start_date) {
+  if (!name || amount === undefined || amount === null || !start_date) {
     return res.status(400).json({ error: 'Name, amount, and start_date are required' });
   }
 
-  const trimmedName = name.trim();
+  const parsedAmount = Number(amount);
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount > MAX_DECIMAL_10_2) {
+    return res.status(400).json({ error: `Amount must be greater than 0 and at most ${MAX_DECIMAL_10_2}` });
+  }
+
+  const normalizedStartDate = normalizeCalendarDate(String(start_date));
+  if (!normalizedStartDate) {
+    return res.status(400).json({ error: 'start_date must be a valid YYYY-MM-DD date' });
+  }
+
+  const normalizedEndDate =
+    end_date !== undefined && end_date !== null && String(end_date).trim() !== ''
+      ? normalizeCalendarDate(String(end_date))
+      : null;
+  if (end_date && String(end_date).trim() !== '' && !normalizedEndDate) {
+    return res.status(400).json({ error: 'end_date must be a valid YYYY-MM-DD date' });
+  }
+
+  const trimmedName = String(name).trim();
+  if (!trimmedName) {
+    return res.status(400).json({ error: 'Name is required' });
+  }
   const subFrequency = frequency || billing_cycle || 'monthly';
   const subCycle = subFrequency === 'yearly' ? 'yearly' : 'monthly';
-  const subIntervalCount = parseInt(interval_count, 10) || 1;
-  const subByMonthDay = by_month_day !== undefined && by_month_day !== null
+  const subIntervalCount = Math.max(1, parseInt(interval_count, 10) || 1);
+  const subByMonthDay = by_month_day !== undefined && by_month_day !== null && String(by_month_day).trim() !== ''
     ? parseInt(by_month_day, 10)
-    : new Date(start_date).getDate();
+    : Number(normalizedStartDate.split('-')[2]);
+  const subByWeekday = by_weekday !== undefined && by_weekday !== null && String(by_weekday).trim() !== ''
+    ? parseInt(by_weekday, 10)
+    : null;
+  const subOccurrencesTotal = occurrences_total !== undefined && occurrences_total !== null && String(occurrences_total).trim() !== ''
+    ? parseInt(occurrences_total, 10)
+    : null;
   const subEndMode = end_mode || 'never';
   const subAutoPost = auto_post ? 1 : 0;
   const subStatus = status || 'active';
   const subSource = source || 'Manual Added';
 
   // Compute next billing date initially
-  const next_billing_date = computeNextDate(start_date, {
+  const next_billing_date = computeNextDate(normalizedStartDate, {
     frequency: subFrequency,
     interval_count: subIntervalCount,
     by_month_day: subByMonthDay,
-    by_weekday
+    by_weekday: subByWeekday
   });
 
   const connection = await pool.getConnection();
@@ -527,6 +560,24 @@ exports.addSubscription = async (req, res) => {
       return res.status(409).json({ error: 'A subscription with this name already exists' });
     }
 
+    let verifiedCategoryId = null;
+    if (category_id !== undefined && category_id !== null && String(category_id).trim() !== '') {
+      const parsedCategoryId = parseInt(category_id, 10);
+      if (isNaN(parsedCategoryId) || parsedCategoryId <= 0) {
+        await connection.rollback();
+        return res.status(400).json({ error: 'Invalid category_id' });
+      }
+      const [catRows] = await connection.query(
+        'SELECT id FROM categories WHERE id = ? AND user_id = ?',
+        [parsedCategoryId, req.user.id]
+      );
+      if (catRows.length === 0) {
+        await connection.rollback();
+        return res.status(404).json({ error: 'Category not found or unauthorized' });
+      }
+      verifiedCategoryId = parsedCategoryId;
+    }
+
     const [result] = await connection.query(
       `INSERT INTO subscriptions 
       (user_id, name, amount, type, billing_cycle, frequency, interval_count, by_month_day, by_weekday,
@@ -535,12 +586,12 @@ exports.addSubscription = async (req, res) => {
        is_reminder_on, reminder_days, is_sms_enabled, is_email_enabled, is_push_enabled) 
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        req.user.id, trimmedName, amount, type || 'expense', subCycle, subFrequency, subIntervalCount,
-        subByMonthDay, by_weekday || null, subEndMode, end_date || null, occurrences_total || null,
-        subAutoPost, start_date, next_billing_date, subStatus, subSource,
-        category_id || null,
+        req.user.id, trimmedName, parsedAmount, type || 'expense', subCycle, subFrequency, subIntervalCount,
+        subByMonthDay, subByWeekday, subEndMode, normalizedEndDate, subOccurrencesTotal,
+        subAutoPost, normalizedStartDate, next_billing_date, subStatus, subSource,
+        verifiedCategoryId,
         is_reminder_on ? 1 : 0,
-        reminder_days || 3,
+        reminder_days !== undefined && reminder_days !== null ? Number(reminder_days) : 3,
         is_sms_enabled ? 1 : 0,
         is_email_enabled ? 1 : 0,
         is_push_enabled ? 1 : 0
@@ -554,21 +605,21 @@ exports.addSubscription = async (req, res) => {
       id: subscriptionId,
       user_id: req.user.id,
       name: trimmedName,
-      amount,
+      amount: parsedAmount,
       frequency: subFrequency,
       interval_count: subIntervalCount,
       by_month_day: subByMonthDay,
-      by_weekday,
+      by_weekday: subByWeekday,
       end_mode: subEndMode,
-      end_date,
-      occurrences_total,
+      end_date: normalizedEndDate,
+      occurrences_total: subOccurrencesTotal,
       auto_post: subAutoPost,
-      start_date,
+      start_date: normalizedStartDate,
       next_billing_date,
       status: subStatus
     };
 
-    await materializeOccurrencesForSubscription(createdSub, 90, 3, connection);
+    await materializeOccurrencesForSubscription(createdSub, 90, 3, connection, req.user?.timezone || 'UTC');
 
     await connection.commit();
 
@@ -605,20 +656,35 @@ exports.updateSubscription = async (req, res) => {
     }
 
     const currentSub = existing[0];
-    const newStartDate = start_date || currentSub.start_date;
+    const normalizedStartDate = start_date !== undefined ? normalizeCalendarDate(String(start_date)) : null;
+    if (start_date !== undefined && !normalizedStartDate) {
+      await connection.rollback();
+      return res.status(400).json({ error: 'start_date must be a valid YYYY-MM-DD date' });
+    }
+    const normalizedEndDate = end_date !== undefined && end_date !== null && String(end_date).trim() !== ''
+      ? normalizeCalendarDate(String(end_date))
+      : null;
+    if (end_date && String(end_date).trim() !== '' && !normalizedEndDate) {
+      await connection.rollback();
+      return res.status(400).json({ error: 'end_date must be a valid YYYY-MM-DD date' });
+    }
+    const cleanByMonthDay = by_month_day === '' ? null : by_month_day;
+    const cleanByWeekday = by_weekday === '' ? null : by_weekday;
+    const cleanOccurrencesTotal = occurrences_total === '' ? null : occurrences_total;
+
     const newFrequency = frequency || currentSub.frequency || billing_cycle || currentSub.billing_cycle || 'monthly';
     const newCycle = newFrequency === 'yearly' ? 'yearly' : 'monthly';
     const newIntervalCount = interval_count !== undefined ? parseInt(interval_count, 10) : currentSub.interval_count;
-    const newByMonthDay = by_month_day !== undefined ? by_month_day : currentSub.by_month_day;
+    const newByMonthDay = cleanByMonthDay !== undefined ? cleanByMonthDay : currentSub.by_month_day;
     const newStatus = status || currentSub.status;
 
     // Check if schedule parameters changed
     const scheduleChanged = (
       (frequency !== undefined && frequency !== currentSub.frequency) ||
       (interval_count !== undefined && interval_count !== currentSub.interval_count) ||
-      (by_month_day !== undefined && by_month_day !== currentSub.by_month_day) ||
-      (by_weekday !== undefined && by_weekday !== currentSub.by_weekday) ||
-      (start_date !== undefined && start_date !== toDateString(currentSub.start_date))
+      (cleanByMonthDay !== undefined && cleanByMonthDay !== currentSub.by_month_day) ||
+      (cleanByWeekday !== undefined && cleanByWeekday !== currentSub.by_weekday) ||
+      (normalizedStartDate !== null && normalizedStartDate !== toDateString(currentSub.start_date))
     );
 
     // Validate reminder_days
@@ -654,9 +720,9 @@ exports.updateSubscription = async (req, res) => {
 
     let updateParams = [
       name, amount, type, newCycle, newFrequency, newIntervalCount,
-      newByMonthDay, by_weekday !== undefined ? by_weekday : currentSub.by_weekday,
-      end_mode, end_date, occurrences_total, auto_post !== undefined ? (auto_post ? 1 : 0) : null,
-      start_date, status, source,
+      newByMonthDay, cleanByWeekday !== undefined ? cleanByWeekday : currentSub.by_weekday,
+      end_mode, end_date !== undefined ? normalizedEndDate : undefined, cleanOccurrencesTotal, auto_post !== undefined ? (auto_post ? 1 : 0) : null,
+      normalizedStartDate, status, source,
       is_reminder_on !== undefined ? (is_reminder_on ? 1 : 0) : null,
       reminder_days,
       is_sms_enabled !== undefined ? (is_sms_enabled ? 1 : 0) : null,
@@ -665,8 +731,26 @@ exports.updateSubscription = async (req, res) => {
     ];
 
     if (category_id !== undefined) {
-      updateQuery += `, category_id = ?`;
-      updateParams.push(category_id);
+      if (category_id === null || String(category_id).trim() === '') {
+        updateQuery += `, category_id = ?`;
+        updateParams.push(null);
+      } else {
+        const parsedCategoryId = parseInt(category_id, 10);
+        if (isNaN(parsedCategoryId) || parsedCategoryId <= 0) {
+          await connection.rollback();
+          return res.status(400).json({ error: 'Invalid category_id' });
+        }
+        const [catRows] = await connection.query(
+          'SELECT id FROM categories WHERE id = ? AND user_id = ?',
+          [parsedCategoryId, req.user.id]
+        );
+        if (catRows.length === 0) {
+          await connection.rollback();
+          return res.status(404).json({ error: 'Category not found or unauthorized' });
+        }
+        updateQuery += `, category_id = ?`;
+        updateParams.push(parsedCategoryId);
+      }
     }
 
     updateQuery += ` WHERE id = ? AND user_id = ?`;
@@ -707,7 +791,7 @@ exports.updateSubscription = async (req, res) => {
     // Regenerate occurrences if active
     if (newStatus === 'active') {
       const [refetched] = await connection.query('SELECT * FROM subscriptions WHERE id = ? AND user_id = ?', [id, req.user.id]);
-      await materializeOccurrencesForSubscription(refetched[0], 90, 3, connection);
+      await materializeOccurrencesForSubscription(refetched[0], 90, 3, connection, req.user?.timezone || 'UTC');
     }
 
     await connection.commit();
@@ -783,6 +867,12 @@ exports.getSubscriptionDetails = async (req, res) => {
  */
 exports.previewRecurrence = async (req, res) => {
   try {
+    if (req.query.start_date && !normalizeCalendarDate(String(req.query.start_date))) {
+      return res.status(400).json({ error: 'start_date must be a valid YYYY-MM-DD date' });
+    }
+    if (req.query.end_date && !normalizeCalendarDate(String(req.query.end_date))) {
+      return res.status(400).json({ error: 'end_date must be a valid YYYY-MM-DD date' });
+    }
     const dates = previewNextDates(req.query, parseInt(req.query.count, 10) || 3, req.user?.timezone || 'UTC');
     res.status(200).json({ dates });
   } catch (error) {
@@ -873,6 +963,7 @@ exports.payOccurrence = async (req, res) => {
   const { amount, date, category_id, notes } = req.body || {};
 
   const connection = await pool.getConnection();
+  let committed = false;
   try {
     await connection.beginTransaction();
 
@@ -884,7 +975,7 @@ exports.payOccurrence = async (req, res) => {
     const sub = subs[0];
 
     const [occs] = await connection.query(
-      'SELECT * FROM recurring_occurrences WHERE id = ? AND recurring_id = ? AND user_id = ?',
+      'SELECT * FROM recurring_occurrences WHERE id = ? AND recurring_id = ? AND user_id = ? FOR UPDATE',
       [occId, id, userId]
     );
     if (occs.length === 0) {
@@ -898,9 +989,53 @@ exports.payOccurrence = async (req, res) => {
       return res.status(400).json({ error: 'This occurrence has already been paid' });
     }
 
-    const payAmount = amount !== undefined && !isNaN(parseFloat(amount)) ? parseFloat(amount) : parseFloat(occ.amount);
-    const payDate = date || toDateString(new Date());
-    const payCatId = (category_id !== undefined && category_id !== null) ? category_id : sub.category_id;
+    let payAmount;
+    if (amount !== undefined && amount !== null && String(amount).trim() !== '') {
+      payAmount = Number(amount);
+      if (!Number.isFinite(payAmount) || payAmount <= 0 || payAmount > MAX_DECIMAL_10_2) {
+        await connection.rollback();
+        return res.status(400).json({ error: `Payment amount must be greater than 0 and at most ${MAX_DECIMAL_10_2}` });
+      }
+    } else {
+      payAmount = parseFloat(occ.amount);
+      if (!Number.isFinite(payAmount) || payAmount <= 0) {
+        await connection.rollback();
+        return res.status(400).json({ error: 'Invalid occurrence payment amount' });
+      }
+    }
+
+    let payDate;
+    if (date !== undefined && date !== null && String(date).trim() !== '') {
+      payDate = normalizeCalendarDate(String(date));
+      if (!payDate) {
+        await connection.rollback();
+        return res.status(400).json({ error: 'Payment date must be a valid YYYY-MM-DD date' });
+      }
+    } else {
+      payDate = toDateString(new Date());
+    }
+
+    let payCatId = sub.category_id;
+    if (category_id !== undefined) {
+      if (category_id === null || String(category_id).trim() === '') {
+        payCatId = null;
+      } else {
+        const parsedCatId = parseInt(category_id, 10);
+        if (isNaN(parsedCatId) || parsedCatId <= 0) {
+          await connection.rollback();
+          return res.status(400).json({ error: 'Invalid category_id' });
+        }
+        const [catRows] = await connection.query(
+          'SELECT id FROM categories WHERE id = ? AND user_id = ?',
+          [parsedCatId, userId]
+        );
+        if (catRows.length === 0) {
+          await connection.rollback();
+          return res.status(404).json({ error: 'Category not found or unauthorized' });
+        }
+        payCatId = parsedCatId;
+      }
+    }
 
     // Build intelligent description showing previous skip history and late days
     const wasSkipped = occ.status === 'skipped' || Boolean(occ.skipped_at);
@@ -970,12 +1105,17 @@ exports.payOccurrence = async (req, res) => {
 
     const txId = txResult.insertId;
 
-    // Update occurrence
-    await connection.query(`
+    // Update occurrence atomically (defense-in-depth alongside FOR UPDATE)
+    const [occUpdateRes] = await connection.query(`
       UPDATE recurring_occurrences
       SET status = 'paid', amount = ?, transaction_id = ?, paid_at = NOW()
-      WHERE id = ? AND user_id = ?
+      WHERE id = ? AND user_id = ? AND status != 'paid'
     `, [payAmount, txId, occ.id, userId]);
+
+    if (occUpdateRes.affectedRows === 0) {
+      await connection.rollback();
+      return res.status(400).json({ error: 'This occurrence has already been paid' });
+    }
 
     // Resync next_billing_date
     const [earliestRows] = await connection.query(`
@@ -991,7 +1131,7 @@ exports.payOccurrence = async (req, res) => {
         userId
       ]);
     } else {
-      await materializeOccurrencesForSubscription(sub, 90, 3, connection);
+      await materializeOccurrencesForSubscription(sub, 90, 3, connection, req.user?.timezone || 'UTC');
       const [newEarliest] = await connection.query(`
         SELECT due_date FROM recurring_occurrences
         WHERE recurring_id = ? AND status IN ('due', 'missed')
@@ -1007,6 +1147,7 @@ exports.payOccurrence = async (req, res) => {
     }
 
     await connection.commit();
+    committed = true;
 
     const [updatedOcc] = await pool.query('SELECT * FROM recurring_occurrences WHERE id = ?', [occ.id]);
     const [createdTx] = await pool.query('SELECT * FROM transactions WHERE id = ?', [txId]);
@@ -1023,6 +1164,9 @@ exports.payOccurrence = async (req, res) => {
     res.status(500).json({ error: 'Failed to record occurrence payment' });
   } finally {
     connection.release();
+    if (!committed) {
+      cleanupUploadedFiles(req);
+    }
   }
 };
 
@@ -1238,12 +1382,14 @@ exports.bulkProcessCatchUp = async (req, res) => {
         affectedSubIds.add(occ.recurring_id);
       }
     } else {
-      // skip
+      // skip only verified missed occurrences
+      const missedIds = occurrences.map(occ => occ.id);
+      const missedPlaceholders = missedIds.map(() => '?').join(',');
       await connection.query(`
         UPDATE recurring_occurrences
-        SET status = 'skipped'
-        WHERE id IN (${placeholders}) AND user_id = ?
-      `, [...occurrence_ids, userId]);
+        SET status = 'skipped', skipped_at = NOW()
+        WHERE id IN (${missedPlaceholders}) AND user_id = ? AND status = 'missed'
+      `, [...missedIds, userId]);
 
       occurrences.forEach(occ => affectedSubIds.add(occ.recurring_id));
     }
@@ -1412,7 +1558,7 @@ exports.paySubscription = async (req, res) => {
     if (subs.length === 0) {
       return res.status(404).json({ error: 'Subscription not found or unauthorized' });
     }
-    await materializeOccurrencesForSubscription(subs[0], 90, 3);
+    await materializeOccurrencesForSubscription(subs[0], 90, 3, pool, req.user?.timezone || 'UTC');
     const [retryOccs] = await pool.query(`
       SELECT id FROM recurring_occurrences
       WHERE recurring_id = ? AND user_id = ? AND status IN ('due', 'missed')

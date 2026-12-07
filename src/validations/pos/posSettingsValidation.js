@@ -1,4 +1,5 @@
 const { z } = require('zod');
+const { safeMediaUrlSchema, safeQrImageUrlSchema } = require('./posMediaValidation');
 
 const taxRateItemSchema = z.object({
   id: z.string().default(() => `tax-${Date.now()}`),
@@ -9,7 +10,7 @@ const taxRateItemSchema = z.object({
 const updatePosSettingsSchema = z.object({
   storeName: z.string().trim().max(150).optional(),
   storeTagline: z.string().trim().max(255).nullable().optional(),
-  storeLogoUrl: z.string().nullable().optional(),
+  storeLogoUrl: safeMediaUrlSchema.nullable().optional(),
   storeLogoInitial: z.string().trim().max(10).optional(),
   
   addressLine1: z.string().trim().max(255).nullable().optional(),
@@ -28,7 +29,7 @@ const updatePosSettingsSchema = z.object({
   upiId: z.string().trim().max(100).nullable().optional(),
   upiPayeeName: z.string().trim().max(150).nullable().optional(),
   upiQrType: z.enum(['auto', 'custom']).optional(),
-  upiQrImageUrl: z.string().nullable().optional(),
+  upiQrImageUrl: safeQrImageUrlSchema.nullable().optional(),
 
   receiptHeaderNote: z.string().trim().max(255).nullable().optional(),
   receiptFooterNote: z.string().trim().max(255).nullable().optional(),
