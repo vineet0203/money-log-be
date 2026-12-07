@@ -3,6 +3,12 @@ const { PLANS, getPlanConfig } = require('../config/plans');
 
 const ACTIVE_SUBSCRIPTION_STATUSES = new Set(['active', 'trialing']);
 
+/**
+ * Temporary bypass while Stripe/payment/plan selection is disabled.
+ * All users receive Family & Business access by default until re-enabled.
+ */
+const BYPASS_BILLING_PLANS = true;
+
 async function getUserSubscriptionRecord(userId) {
   const [rows] = await pool.query(
     `SELECT id, user_id, plan_id, billing_interval, status,
@@ -54,6 +60,18 @@ const attachPlan = async (req, res, next) => {
     if (!req.user?.id) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
+    if (BYPASS_BILLING_PLANS) {
+      req.plan = {
+        has_selected_plan: true,
+        plan_id: 'family-business',
+        billing_interval: 'monthly',
+        status: 'active',
+        effective_plan_id: 'family-business',
+        is_active: true,
+        config: getPlanConfig('family-business') || PLANS['family-business'],
+      };
+      return next();
+    }
     const sub = await getUserSubscriptionRecord(req.user.id);
     const active = isSubscriptionCurrentlyActive(sub);
     req.plan = {
@@ -83,7 +101,7 @@ function isMobileClient(req) {
 const requirePlan = (...allowedPlans) => {
   return async (req, res, next) => {
     try {
-      if (isMobileClient(req)) {
+      if (BYPASS_BILLING_PLANS || isMobileClient(req)) {
         return next();
       }
 
@@ -120,7 +138,7 @@ const requireMinPlan = (minPlanId) => {
   const minRank = getPlanConfig(minPlanId)?.rank ?? 0;
   return async (req, res, next) => {
     try {
-      if (isMobileClient(req)) {
+      if (BYPASS_BILLING_PLANS || isMobileClient(req)) {
         return next();
       }
 
@@ -152,6 +170,7 @@ const requireMinPlan = (minPlanId) => {
 };
 
 module.exports = {
+  BYPASS_BILLING_PLANS,
   getUserSubscriptionRecord,
   isSubscriptionCurrentlyActive,
   attachPlan,

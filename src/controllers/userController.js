@@ -1,6 +1,10 @@
 const { pool } = require('../config/db');
 const { getRelativeKey, deleteFile, cleanupUploadedFiles, buildPublicUrl } = require('../services/storageService');
-const { getUserSubscriptionRecord, isSubscriptionCurrentlyActive } = require('../middleware/planMiddleware');
+const {
+  BYPASS_BILLING_PLANS,
+  getUserSubscriptionRecord,
+  isSubscriptionCurrentlyActive,
+} = require('../middleware/planMiddleware');
 
 exports.getProfile = async (req, res) => {
   try {
@@ -11,6 +15,21 @@ exports.getProfile = async (req, res) => {
 
     if (rows.length === 0) {
       return res.status(401).json({ error: 'Unauthorized: User not found' });
+    }
+
+    if (BYPASS_BILLING_PLANS) {
+      return res.json({
+        ...rows[0],
+        profile_image_url: buildPublicUrl(req, rows[0].profile_image_url),
+        subscription: {
+          has_selected_plan: true,
+          plan_id: 'family-business',
+          billing_interval: 'monthly',
+          status: 'active',
+          current_period_end: null,
+          cancel_at_period_end: false,
+        },
+      });
     }
 
     const sub = await getUserSubscriptionRecord(req.user.id);
