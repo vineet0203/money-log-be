@@ -206,8 +206,8 @@ async function materializeOccurrencesForSubscription(subscription, horizonDays =
   if (lastExistingDate) {
     currentDate = computeNextDate(lastExistingDate, subscription);
   } else {
-    // Start with start_date or next_billing_date
-    currentDate = toDateString(subscription.next_billing_date) || toDateString(subscription.start_date) || todayStr;
+    // Start with start_date so Occurrence #1 is materialized on the selected start date
+    currentDate = toDateString(subscription.start_date) || toDateString(subscription.next_billing_date) || todayStr;
   }
 
   const toInsert = [];

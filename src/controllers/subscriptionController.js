@@ -515,6 +515,9 @@ exports.addSubscription = async (req, res) => {
   if (end_date && String(end_date).trim() !== '' && !normalizedEndDate) {
     return res.status(400).json({ error: 'end_date must be a valid YYYY-MM-DD date' });
   }
+  if (normalizedEndDate && normalizedStartDate > normalizedEndDate) {
+    return res.status(400).json({ error: 'end_date cannot be before start_date' });
+  }
 
   const trimmedName = String(name).trim();
   if (!trimmedName) {
@@ -537,13 +540,8 @@ exports.addSubscription = async (req, res) => {
   const subStatus = status || 'active';
   const subSource = source || 'Manual Added';
 
-  // Compute next billing date initially
-  const next_billing_date = computeNextDate(normalizedStartDate, {
-    frequency: subFrequency,
-    interval_count: subIntervalCount,
-    by_month_day: subByMonthDay,
-    by_weekday: subByWeekday
-  });
+  // First occurrence starts on normalizedStartDate itself (matching previewNextDates)
+  const next_billing_date = normalizedStartDate;
 
   const connection = await pool.getConnection();
   try {
