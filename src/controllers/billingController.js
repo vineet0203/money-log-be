@@ -8,6 +8,7 @@ const {
   resolvePlanByPriceId,
 } = require('../config/plans');
 const { getUserSubscriptionRecord } = require('../middleware/planMiddleware');
+const { toMysqlDatetime } = require('../utils/date');
 
 function getStripeClient() {
   const key = process.env.STRIPE_SECRET_KEY;
@@ -107,10 +108,7 @@ function resolveSafeFrontendRedirectUrl(rawUrl, fallbackUrl) {
   }
 }
 
-function toMysqlDatetime(unixSeconds) {
-  if (!unixSeconds) return null;
-  return new Date(unixSeconds * 1000).toISOString().slice(0, 19).replace('T', ' ');
-}
+
 
 function getSubscriptionPeriod(stripeSub) {
   if (!stripeSub || typeof stripeSub === 'string') {

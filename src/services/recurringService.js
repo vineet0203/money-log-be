@@ -2,22 +2,12 @@ const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
 const { pool } = require('../config/db');
+const { toDateString } = require('../utils/date');
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
 
-/**
- * Normalizes any Date or string to 'YYYY-MM-DD'
- */
-function toDateString(d) {
-  if (!d) return null;
-  if (d instanceof Date) {
-    return isNaN(d.getTime()) ? null : d.toISOString().split('T')[0];
-  }
-  const str = String(d).trim().split('T')[0];
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return null;
-  return str;
-}
+
 
 /**
  * Calculates the next due date following `currentDateStr` according to rule recurrence rules.

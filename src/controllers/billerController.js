@@ -2,8 +2,25 @@ const { pool } = require('../config/db');
 const { getRelativeKey, buildPublicUrl, cleanupUploadedFiles } = require('../services/storageService');
 const { MAX_DECIMAL_10_2, normalizeCalendarDate } = require('../validations/commonValidation');
 
+let hasCheckedBillerDueDateColumn = false;
+async function ensureBillerDueDateColumn() {
+  if (hasCheckedBillerDueDateColumn) return;
+  try {
+    const [cols] = await pool.query(
+      "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'billers' AND COLUMN_NAME = 'due_date'"
+    );
+    if (cols.length === 0) {
+      await pool.query('ALTER TABLE billers ADD COLUMN due_date DATE DEFAULT NULL AFTER email');
+    }
+    hasCheckedBillerDueDateColumn = true;
+  } catch (err) {
+    console.warn('Could not verify billers.due_date column:', err.message);
+  }
+}
+
 exports.getBillers = async (req, res) => {
   try {
+    await ensureBillerDueDateColumn();
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const offset = (page - 1) * limit;
@@ -60,6 +77,7 @@ exports.getBillers = async (req, res) => {
 
 exports.getBillerDetails = async (req, res) => {
   try {
+    await ensureBillerDueDateColumn();
     const { id } = req.params;
     const [billerRows] = await pool.query(
       `SELECT b.*,
@@ -120,7 +138,12 @@ exports.getBillerDetails = async (req, res) => {
 
 exports.createBiller = async (req, res) => {
   try {
-    const { category_id, name, amount, account_number, phone_number, email } = req.body;
+    await ensureBillerDueDateColumn();
+    const { category_id, name, amount, account_number, phone_number, email, due_date } = req.body;
+    const normalizedDueDate =
+      due_date !== undefined && due_date !== null && String(due_date).trim() !== ''
+        ? normalizeCalendarDate(String(due_date))
+        : null;
 
     if (!category_id || !name || !String(name).trim() || amount === undefined || amount === null) {
       return res.status(400).json({ error: 'Category, name, and price are required.' });
@@ -154,8 +177,8 @@ exports.createBiller = async (req, res) => {
     }
 
     const [result] = await pool.query(
-      `INSERT INTO billers (user_id, category_id, name, amount, account_number, phone_number, email)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO billers (user_id, category_id, name, amount, account_number, phone_number, email, due_date)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         req.user.id,
         parsedCategoryId,
@@ -164,6 +187,7 @@ exports.createBiller = async (req, res) => {
         account_number ? String(account_number).trim() : null,
         phone_number ? String(phone_number).trim() : null,
         email ? String(email).trim() : null,
+        normalizedDueDate,
       ]
     );
 
@@ -187,8 +211,9 @@ exports.createBiller = async (req, res) => {
 
 exports.updateBiller = async (req, res) => {
   try {
+    await ensureBillerDueDateColumn();
     const { id } = req.params;
-    const { category_id, name, amount, account_number, phone_number, email } = req.body;
+    const { category_id, name, amount, account_number, phone_number, email, due_date } = req.body;
 
     const [existing] = await pool.query('SELECT * FROM billers WHERE id = ? AND user_id = ?', [
       id,
@@ -220,9 +245,16 @@ exports.updateBiller = async (req, res) => {
       nextCategoryId = parsedCategoryId;
     }
 
+    const nextDueDate =
+      due_date !== undefined
+        ? due_date && String(due_date).trim() !== ''
+          ? normalizeCalendarDate(String(due_date))
+          : null
+        : current.due_date;
+
     await pool.query(
       `UPDATE billers
-       SET category_id = ?, name = ?, amount = ?, account_number = ?, phone_number = ?, email = ?
+       SET category_id = ?, name = ?, amount = ?, account_number = ?, phone_number = ?, email = ?, due_date = ?
        WHERE id = ? AND user_id = ?`,
       [
         nextCategoryId,
@@ -231,6 +263,7 @@ exports.updateBiller = async (req, res) => {
         account_number !== undefined ? (account_number ? String(account_number).trim() : null) : current.account_number,
         phone_number !== undefined ? (phone_number ? String(phone_number).trim() : null) : current.phone_number,
         email !== undefined ? (email ? String(email).trim() : null) : current.email,
+        nextDueDate,
         id,
         req.user.id,
       ]

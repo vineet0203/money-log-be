@@ -10,6 +10,7 @@ const {
   computeNextDate,
   toDateString
 } = require('../services/recurringService');
+const { formatDate: formatDatePretty } = require('../utils/date');
 
 // Helper to calculate next billing date for simple cycles
 const calculateNextBillingDate = (startDate, cycle) => {
@@ -198,7 +199,7 @@ exports.getBillsList = async (req, res) => {
         c.name AS category_name,
         c.icon_name AS category_icon,
         c.color AS category_color,
-        COALESCE(DATE(b.last_paid_at), DATE(b.created_at)) AS due_date,
+        COALESCE(b.due_date, DATE(b.last_paid_at), DATE(b.created_at)) AS due_date,
         b.amount,
         CASE
           WHEN b.last_paid_at IS NOT NULL
@@ -208,6 +209,7 @@ exports.getBillsList = async (req, res) => {
         CASE
           WHEN b.last_paid_at IS NOT NULL
            AND DATE_FORMAT(b.last_paid_at, '%Y-%m') = ? THEN 'Paid'
+          WHEN b.due_date IS NOT NULL AND b.due_date < CURDATE() THEN 'Overdue'
           ELSE 'Due'
         END AS status,
         NULL AS transaction_id,
@@ -1038,19 +1040,8 @@ exports.payOccurrence = async (req, res) => {
     // Build intelligent description showing previous skip history and late days
     const wasSkipped = occ.status === 'skipped' || Boolean(occ.skipped_at);
 
-    const formatDatePretty = (dVal) => {
-      if (!dVal) return '';
-      try {
-        const dStr = toDateString(dVal);
-        const [y, m, d] = dStr.split('-').map(Number);
-        return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-      } catch {
-        return String(dVal);
-      }
-    };
-
-    const formattedDueDate = formatDatePretty(occ.due_date);
-    const formattedPayDate = formatDatePretty(payDate);
+    const formattedDueDate = formatDatePretty(occ.due_date, '');
+    const formattedPayDate = formatDatePretty(payDate, '');
 
     // Calculate difference between payDate and due_date in days
     const dueTime = new Date(toDateString(occ.due_date)).getTime();
@@ -1060,7 +1051,7 @@ exports.payOccurrence = async (req, res) => {
     let defaultDescription = '';
     if (wasSkipped) {
       const skippedDate = occ.skipped_at || occ.updated_at || new Date();
-      const formattedSkippedDate = formatDatePretty(skippedDate);
+      const formattedSkippedDate = formatDatePretty(skippedDate, '');
 
       let lateText = '';
       if (diffDays > 0) {

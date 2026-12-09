@@ -1,4 +1,5 @@
 const { pool } = require('../config/db');
+const { formatShortDate, formatMonthShort } = require('../utils/date');
 
 exports.getMonthlyReport = async (req, res) => {
   try {
@@ -286,15 +287,9 @@ exports.getSeriesReport = async (req, res) => {
     const formatLabel = (p) => {
       try {
         if (granularity === 'month') {
-          const [y, m] = p.split('-');
-          return new Date(parseInt(y), parseInt(m) - 1, 1).toLocaleDateString('en-US', { month: 'short' });
+          return formatMonthShort(`${p}-01`, p);
         }
-        if (granularity === 'week') {
-          const d = new Date(p);
-          return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-        }
-        const [y, m, d] = p.split('-');
-        return new Date(parseInt(y), parseInt(m) - 1, parseInt(d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        return formatShortDate(p, p);
       } catch (e) {
         return p;
       }

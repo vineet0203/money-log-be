@@ -1,5 +1,6 @@
 const { pool } = require('../../config/db');
 const { normalizeCalendarDate } = require('../../validations/commonValidation');
+const { formatShortDate } = require('../../utils/date');
 
 /**
  * Build SQL date filter condition based on preset or custom dates
@@ -110,7 +111,7 @@ exports.getSalesSummary = async (req, res) => {
     );
 
     const trend = trendRows.map(r => ({
-      date: r.date ? new Date(r.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '',
+      date: formatShortDate(r.date, ''),
       gross: Number(r.gross || 0),
       net: Number(r.net || 0),
       orders: Number(r.orders || 0),
