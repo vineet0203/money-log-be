@@ -352,7 +352,7 @@ exports.getBillStats = async (req, res) => {
       FROM billers b
       WHERE b.user_id = ?
         AND (
-          (b.due_date >= ? AND b.due_date <= LAST_DAY(?))
+          (COALESCE(b.due_date, DATE(b.created_at)) >= ? AND COALESCE(b.due_date, DATE(b.created_at)) <= LAST_DAY(?))
           OR (
             b.last_paid_at IS NOT NULL
             AND DATE_FORMAT(b.last_paid_at, '%Y-%m') = ?
@@ -385,14 +385,13 @@ exports.getBillStats = async (req, res) => {
         NULL AS recurring_id,
         'biller' AS item_type,
         b.name,
-        b.due_date,
+        COALESCE(b.due_date, DATE(b.created_at)) AS due_date,
         b.amount
       FROM billers b
       WHERE b.user_id = ?
-        AND b.due_date IS NOT NULL
-        AND b.due_date >= CURDATE()
+        AND COALESCE(b.due_date, DATE(b.created_at)) >= CURDATE()
         AND (b.last_paid_at IS NULL OR DATE_FORMAT(b.last_paid_at, '%Y-%m') != ?)
-      ORDER BY b.due_date ASC
+      ORDER BY COALESCE(b.due_date, DATE(b.created_at)) ASC
       LIMIT 1
     `;
 
