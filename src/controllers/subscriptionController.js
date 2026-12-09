@@ -210,7 +210,8 @@ exports.getBillsList = async (req, res) => {
           WHEN b.last_paid_at IS NOT NULL
            AND DATE_FORMAT(b.last_paid_at, '%Y-%m') = ? THEN 'Paid'
           WHEN b.due_date IS NOT NULL AND b.due_date < CURDATE() THEN 'Overdue'
-          ELSE 'Due'
+          WHEN b.due_date IS NULL OR b.due_date <= DATE_ADD(CURDATE(), INTERVAL 7 DAY) THEN 'Due'
+          ELSE 'Scheduled'
         END AS status,
         NULL AS transaction_id,
         b.last_paid_at AS paid_at,
@@ -242,22 +243,22 @@ exports.getBillsList = async (req, res) => {
 
     const tabCounts = {
       all: allCombined.length,
-      due_soon: occRows.filter((r) => r.status === 'Due' && matchesSearch(r)).length,
-      scheduled: occRows.filter((r) => r.status === 'Scheduled' && matchesSearch(r)).length,
+      due_soon: allCombined.filter((r) => r.status === 'Due').length,
+      scheduled: allCombined.filter((r) => r.status === 'Scheduled').length,
       paid: allCombined.filter((r) => r.status === 'Paid').length,
-      overdue: occRows.filter((r) => r.status === 'Overdue' && matchesSearch(r)).length,
+      overdue: allCombined.filter((r) => r.status === 'Overdue').length,
       billers: billerRows.filter(matchesSearch).length,
     };
 
     let filtered = allCombined;
     if (tab === 'due_soon') {
-      filtered = occRows.filter((r) => r.status === 'Due' && matchesSearch(r));
+      filtered = allCombined.filter((r) => r.status === 'Due');
     } else if (tab === 'scheduled') {
-      filtered = occRows.filter((r) => r.status === 'Scheduled' && matchesSearch(r));
+      filtered = allCombined.filter((r) => r.status === 'Scheduled');
     } else if (tab === 'paid') {
       filtered = allCombined.filter((r) => r.status === 'Paid');
     } else if (tab === 'overdue') {
-      filtered = occRows.filter((r) => r.status === 'Overdue' && matchesSearch(r));
+      filtered = allCombined.filter((r) => r.status === 'Overdue');
     } else if (tab === 'billers') {
       filtered = billerRows.filter(matchesSearch);
     }
@@ -320,10 +321,50 @@ exports.getBillStats = async (req, res) => {
         )
     `;
 
+    const billerStatsQuery = `
+      SELECT
+        COALESCE(SUM(b.amount), 0) AS monthly_bills_amount,
+        COUNT(*) AS monthly_bills_count,
+        COALESCE(SUM(
+          CASE
+            WHEN b.last_paid_at IS NOT NULL AND DATE_FORMAT(b.last_paid_at, '%Y-%m') = ? THEN 0
+            ELSE b.amount
+          END
+        ), 0) AS remaining_amount,
+        COALESCE(SUM(
+          CASE
+            WHEN b.last_paid_at IS NOT NULL AND DATE_FORMAT(b.last_paid_at, '%Y-%m') = ? THEN 0
+            ELSE 1
+          END
+        ), 0) AS remaining_count,
+        COALESCE(SUM(
+          CASE
+            WHEN b.last_paid_at IS NOT NULL AND DATE_FORMAT(b.last_paid_at, '%Y-%m') = ? THEN b.amount
+            ELSE 0
+          END
+        ), 0) AS paid_amount,
+        COALESCE(SUM(
+          CASE
+            WHEN b.last_paid_at IS NOT NULL AND DATE_FORMAT(b.last_paid_at, '%Y-%m') = ? THEN 1
+            ELSE 0
+          END
+        ), 0) AS paid_count
+      FROM billers b
+      WHERE b.user_id = ?
+        AND (
+          (b.due_date >= ? AND b.due_date <= LAST_DAY(?))
+          OR (
+            b.last_paid_at IS NOT NULL
+            AND DATE_FORMAT(b.last_paid_at, '%Y-%m') = ?
+          )
+        )
+    `;
+
     const nextDueQuery = `
       SELECT
         ro.id,
         ro.recurring_id,
+        'occurrence' AS item_type,
         s.name,
         ro.due_date,
         ro.amount
@@ -338,6 +379,23 @@ exports.getBillStats = async (req, res) => {
       LIMIT 1
     `;
 
+    const nextBillerDueQuery = `
+      SELECT
+        b.id,
+        NULL AS recurring_id,
+        'biller' AS item_type,
+        b.name,
+        b.due_date,
+        b.amount
+      FROM billers b
+      WHERE b.user_id = ?
+        AND b.due_date IS NOT NULL
+        AND b.due_date >= CURDATE()
+        AND (b.last_paid_at IS NULL OR DATE_FORMAT(b.last_paid_at, '%Y-%m') != ?)
+      ORDER BY b.due_date ASC
+      LIMIT 1
+    `;
+
     const [[statsRow]] = await pool.query(statsQuery, [
       req.user.id,
       monthStart,
@@ -345,27 +403,45 @@ exports.getBillStats = async (req, res) => {
       monthStart,
       monthStart,
     ]);
+    const [[billerStatsRow]] = await pool.query(billerStatsQuery, [
+      targetMonth,
+      targetMonth,
+      targetMonth,
+      targetMonth,
+      req.user.id,
+      monthStart,
+      monthStart,
+      targetMonth,
+    ]);
     const [nextDueRows] = await pool.query(nextDueQuery, [req.user.id]);
-    const nextDue = nextDueRows[0] || null;
+    const [nextBillerDueRows] = await pool.query(nextBillerDueQuery, [req.user.id, targetMonth]);
+
+    const nextOcc = nextDueRows[0] || null;
+    const nextBiller = nextBillerDueRows[0] || null;
+    let nextDue = nextOcc;
+    if (!nextDue || (nextBiller && String(nextBiller.due_date) < String(nextOcc.due_date))) {
+      nextDue = nextBiller;
+    }
 
     res.status(200).json({
       month: targetMonth,
       monthlyBills: {
-        amount: Number(statsRow?.monthly_bills_amount || 0),
-        count: Number(statsRow?.monthly_bills_count || 0),
+        amount: Number(statsRow?.monthly_bills_amount || 0) + Number(billerStatsRow?.monthly_bills_amount || 0),
+        count: Number(statsRow?.monthly_bills_count || 0) + Number(billerStatsRow?.monthly_bills_count || 0),
       },
       remainingToPay: {
-        amount: Number(statsRow?.remaining_amount || 0),
-        count: Number(statsRow?.remaining_count || 0),
+        amount: Number(statsRow?.remaining_amount || 0) + Number(billerStatsRow?.remaining_amount || 0),
+        count: Number(statsRow?.remaining_count || 0) + Number(billerStatsRow?.remaining_count || 0),
       },
       paidThisMonth: {
-        amount: Number(statsRow?.paid_amount || 0),
-        count: Number(statsRow?.paid_count || 0),
+        amount: Number(statsRow?.paid_amount || 0) + Number(billerStatsRow?.paid_amount || 0),
+        count: Number(statsRow?.paid_count || 0) + Number(billerStatsRow?.paid_count || 0),
       },
       nextDue: nextDue
         ? {
             id: nextDue.id,
             recurring_id: nextDue.recurring_id,
+            item_type: nextDue.item_type,
             name: nextDue.name,
             due_date: nextDue.due_date,
             amount: Number(nextDue.amount || 0),

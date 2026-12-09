@@ -1,6 +1,7 @@
 const { z } = require('zod');
 const {
   positiveMoneySchema,
+  validDateSchema,
   optionalValidDateSchema,
   positiveIntIdSchema,
 } = require('../commonValidation');
@@ -30,7 +31,7 @@ const createBillerSchema = z.object({
     account_number: z.string().trim().max(100).optional().nullable().or(z.literal('')),
     phone_number: optionalPhone,
     email: optionalEmail,
-    due_date: optionalValidDateSchema('Due date'),
+    due_date: validDateSchema('Due date'),
   }),
 });
 
@@ -45,7 +46,7 @@ const updateBillerSchema = z.object({
     account_number: z.string().trim().max(100).optional().nullable().or(z.literal('')),
     phone_number: optionalPhone,
     email: optionalEmail,
-    due_date: optionalValidDateSchema('Due date'),
+    due_date: validDateSchema('Due date'),
   }),
 });
 
