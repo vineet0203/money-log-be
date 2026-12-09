@@ -502,6 +502,7 @@ CREATE TABLE `pos_orders` (
   `register_label` VARCHAR(50) DEFAULT 'Terminal #01',
   `customer_name` VARCHAR(150) NOT NULL DEFAULT 'Walk-in Customer',
   `customer_phone` VARCHAR(30) DEFAULT NULL,
+  `customer_email` VARCHAR(255) DEFAULT NULL,
   `subtotal` DECIMAL(14,2) NOT NULL,
   `discount_total` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   `tax_total` DECIMAL(14,2) NOT NULL DEFAULT 0.00,

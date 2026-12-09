@@ -16,6 +16,7 @@ const orderItemSchema = z.object({
 const createOrderSchema = z.object({
   customer_name: z.string().trim().max(150).default('Walk-in Customer'),
   customer_phone: z.string().trim().max(30).nullable().optional(),
+  customer_email: z.string().trim().email('Invalid customer email address').max(255).nullable().optional().or(z.literal('')),
   register_label: z.string().trim().max(50).default('Terminal #01'),
   subtotal: z.coerce.number().min(0, 'Subtotal must be >= 0'),
   discount_total: z.coerce.number().min(0).default(0),

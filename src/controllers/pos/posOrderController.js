@@ -42,6 +42,22 @@ async function ensureOrderCashierNameColumn() {
   }
 }
 
+let hasCheckedOrderCustomerEmailColumn = false;
+async function ensureOrderCustomerEmailColumn() {
+  if (hasCheckedOrderCustomerEmailColumn) return;
+  try {
+    const [cols] = await pool.query(
+      "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pos_orders' AND COLUMN_NAME = 'customer_email'"
+    );
+    if (cols.length === 0) {
+      await pool.query("ALTER TABLE pos_orders ADD COLUMN customer_email VARCHAR(255) DEFAULT NULL AFTER customer_phone");
+    }
+    hasCheckedOrderCustomerEmailColumn = true;
+  } catch (err) {
+    console.warn('Could not check or add customer_email column to pos_orders:', err.message);
+  }
+}
+
 function toStoredMediaKey(val) {
   if (!val || typeof val !== 'string') return val;
   const trimmed = val.trim();
@@ -115,21 +131,24 @@ exports.createOrder = async (req, res) => {
       });
     }
 
+    await ensureOrderCustomerEmailColumn();
+
     const orderNumber = await generateOrderNumber(connection, userId);
     const orderDate = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
 
     // 1. Insert into pos_orders
     const [orderResult] = await connection.query(
       `INSERT INTO pos_orders (
-        user_id, order_number, register_label, customer_name, customer_phone,
+        user_id, order_number, register_label, customer_name, customer_phone, customer_email,
         subtotal, discount_total, tax_total, grand_total, status, notes, order_date
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)`,
       [
         userId,
         orderNumber,
         validated.register_label || 'Terminal #01',
         validated.customer_name || 'Walk-in Customer',
         validated.customer_phone || null,
+        validated.customer_email || null,
         validated.subtotal,
         validated.discount_total || 0,
         validated.tax_total || 0,
@@ -294,6 +313,7 @@ exports.createOrder = async (req, res) => {
         register_label: validated.register_label || 'Terminal #01',
         customer_name: validated.customer_name || 'Walk-in Customer',
         customer_phone: validated.customer_phone || null,
+        customer_email: validated.customer_email || null,
         subtotal: Number(validated.subtotal),
         discount_total: Number(validated.discount_total || 0),
         tax_total: Number(validated.tax_total || 0),
@@ -372,6 +392,8 @@ exports.getOrders = async (req, res) => {
     }
 
     // Total count
+    await ensureOrderCustomerEmailColumn();
+
     const [countRows] = await pool.query(
       `SELECT COUNT(DISTINCT o.id) AS total
        FROM pos_orders o
@@ -389,6 +411,7 @@ exports.getOrders = async (req, res) => {
         o.register_label,
         o.customer_name,
         o.customer_phone,
+        o.customer_email,
         o.subtotal,
         o.discount_total,
         o.tax_total,
@@ -454,6 +477,8 @@ exports.getOrderById = async (req, res) => {
   }
 
   try {
+    await ensureOrderCustomerEmailColumn();
+
     const [orders] = await pool.query(
       `SELECT * FROM pos_orders WHERE id = ? AND user_id = ?`,
       [orderId, userId]
