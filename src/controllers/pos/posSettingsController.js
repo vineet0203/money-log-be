@@ -1,5 +1,62 @@
 const { pool } = require('../../config/db');
 const { updatePosSettingsSchema } = require('../../validations/pos/posSettingsValidation');
+const {
+  getRelativeKey,
+  deleteFile,
+  cleanupUploadedFiles,
+  buildPublicUrl,
+} = require('../../services/storageService');
+
+function normalizeStoredMediaKey(val) {
+  if (!val || typeof val !== 'string') return val;
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('/uploads/')) {
+    return 'uploads/' + trimmed.split('/uploads/')[1];
+  }
+  if (trimmed.startsWith('uploads/')) {
+    return trimmed;
+  }
+  return trimmed;
+}
+
+function normalizeMultipartBody(body = {}) {
+  const out = { ...body };
+  if (typeof out.taxes === 'string') {
+    try {
+      out.taxes = JSON.parse(out.taxes);
+    } catch {
+      // Let Zod report invalid format
+    }
+  }
+  const boolFields = [
+    'isTaxInclusive',
+    'showTaxBreakdown',
+    'showCashierName',
+    'showCustomerInfo',
+    'showUpiQrOnReceipt',
+    'autoPrintReceipt',
+  ];
+  for (const field of boolFields) {
+    if (out[field] === 'true') out[field] = true;
+    else if (out[field] === 'false') out[field] = false;
+  }
+  return out;
+}
+
+async function deleteUnusedPosImage(oldValue) {
+  if (!oldValue || typeof oldValue !== 'string' || oldValue.startsWith('data:')) return;
+  const oldKey = normalizeStoredMediaKey(oldValue);
+  if (!oldKey || !oldKey.startsWith('uploads/')) return;
+
+  const [refs] = await pool.query(
+    'SELECT 1 FROM pos_order_receipt_configs WHERE store_logo_url = ? OR upi_qr_image_url = ? LIMIT 1',
+    [oldKey, oldKey]
+  );
+  if (refs.length === 0) {
+    deleteFile(oldKey);
+  }
+}
 
 const DEFAULT_TAXES = [
   { id: 'tax-1', name: 'Sales Tax', percentage: 8.0 }
@@ -34,7 +91,7 @@ async function ensureCashierNameColumn() {
 /**
  * Maps DB row to frontend camelCase settings object
  */
-function formatSettingsResponse(row) {
+function formatSettingsResponse(req, row) {
   const parsedTaxes = parseJson(row.taxes, null);
   const taxes = Array.isArray(parsedTaxes) && parsedTaxes.length > 0
     ? parsedTaxes
@@ -55,7 +112,7 @@ function formatSettingsResponse(row) {
     // Store Branding
     storeName: row.store_name || 'moneylog Store',
     storeTagline: row.tagline || '',
-    storeLogoUrl: row.store_logo_url || '',
+    storeLogoUrl: buildPublicUrl(req, row.store_logo_url) || '',
     storeLogoInitial: row.store_logo_initial || (row.store_name ? row.store_name.charAt(0).toUpperCase() : 'M'),
 
     // Location & Contact
@@ -80,7 +137,7 @@ function formatSettingsResponse(row) {
     upiId: row.upi_id || '',
     upiPayeeName: row.upi_payee_name || '',
     upiQrType: row.upi_qr_type || 'auto',
-    upiQrImageUrl: row.upi_qr_image_url || '',
+    upiQrImageUrl: buildPublicUrl(req, row.upi_qr_image_url) || '',
 
     // Header, Footer & Policy
     receiptHeaderNote: row.receipt_header_note || '',
@@ -131,10 +188,10 @@ exports.getSettings = async (req, res) => {
         'SELECT * FROM pos_settings WHERE user_id = ? LIMIT 1',
         [userId]
       );
-      return res.json({ success: true, data: formatSettingsResponse(newRows[0]) });
+      return res.json({ success: true, data: formatSettingsResponse(req, newRows[0]) });
     }
 
-    res.json({ success: true, data: formatSettingsResponse(rows[0]) });
+    res.json({ success: true, data: formatSettingsResponse(req, rows[0]) });
   } catch (error) {
     console.error('Error fetching POS settings:', error);
     res.status(500).json({ success: false, error: 'Failed to fetch POS settings' });
@@ -150,7 +207,27 @@ exports.updateSettings = async (req, res) => {
 
   try {
     await ensureCashierNameColumn();
-    const validated = updatePosSettingsSchema.parse(req.body);
+    const rawBody = normalizeMultipartBody(req.body);
+    const validated = updatePosSettingsSchema.parse(rawBody);
+
+    const storeLogoFile = req.files?.storeLogo?.[0] || null;
+    const upiQrFile = req.files?.upiQrImage?.[0] || null;
+
+    if (storeLogoFile) {
+      validated.storeLogoUrl = getRelativeKey(req, storeLogoFile, 'pos');
+    } else if (rawBody.removeStoreLogo === 'true' || rawBody.removeStoreLogo === true) {
+      validated.storeLogoUrl = '';
+    } else if (validated.storeLogoUrl !== undefined) {
+      validated.storeLogoUrl = normalizeStoredMediaKey(validated.storeLogoUrl);
+    }
+
+    if (upiQrFile) {
+      validated.upiQrImageUrl = getRelativeKey(req, upiQrFile, 'pos');
+    } else if (rawBody.removeUpiQrImage === 'true' || rawBody.removeUpiQrImage === true) {
+      validated.upiQrImageUrl = '';
+    } else if (validated.upiQrImageUrl !== undefined) {
+      validated.upiQrImageUrl = normalizeStoredMediaKey(validated.upiQrImageUrl);
+    }
 
     // Compute combined default tax rate from taxes array
     let taxesJson = null;
@@ -164,9 +241,9 @@ exports.updateSettings = async (req, res) => {
       );
     }
 
-    // Check if settings record exists
+    // Check if settings record exists (and keep previous image keys to safely clean unused files)
     const [existing] = await pool.query(
-      'SELECT id, taxes, default_tax_rate FROM pos_settings WHERE user_id = ? LIMIT 1',
+      'SELECT id, taxes, default_tax_rate, store_logo_url, upi_qr_image_url FROM pos_settings WHERE user_id = ? LIMIT 1',
       [userId]
     );
 
@@ -377,12 +454,28 @@ exports.updateSettings = async (req, res) => {
       [userId]
     );
 
+    // Clean up replaced/removed images ONLY if no historical order snapshot references them
+    if (existing.length > 0) {
+      const prevLogo = existing[0].store_logo_url;
+      const nextLogo = updatedRows[0]?.store_logo_url;
+      if (prevLogo && prevLogo !== nextLogo) {
+        await deleteUnusedPosImage(prevLogo);
+      }
+
+      const prevQr = existing[0].upi_qr_image_url;
+      const nextQr = updatedRows[0]?.upi_qr_image_url;
+      if (prevQr && prevQr !== nextQr) {
+        await deleteUnusedPosImage(prevQr);
+      }
+    }
+
     res.json({
       success: true,
       message: 'POS settings updated successfully',
-      data: formatSettingsResponse(updatedRows[0]),
+      data: formatSettingsResponse(req, updatedRows[0]),
     });
   } catch (error) {
+    cleanupUploadedFiles(req);
     if (error.name === 'ZodError') {
       return res.status(400).json({
         success: false,

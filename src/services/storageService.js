@@ -219,6 +219,35 @@ const getUploadMiddleware = (entityType = 'receipts', maxMb = 5) => {
         next();
       });
     },
+    fields: (fieldSpecs) => (req, res, next) => {
+      multerInstance.fields(fieldSpecs)(req, res, (err) => {
+        if (err) {
+          if (err.code === 'LIMIT_FILE_SIZE') {
+            err.maxMb = maxMb;
+          }
+          cleanupUploadedFiles(req);
+          return next(err);
+        }
+
+        if (!req.files) {
+          return next();
+        }
+
+        const allFiles = Object.values(req.files).flat();
+        for (const file of allFiles) {
+          const declaredMime = CANONICAL_MIME_MAP[normalizeMimeType(file.mimetype)];
+          const detectedMime = detectMimeFromMagicBytes(file.path);
+
+          if (!detectedMime || !allowedMap[detectedMime] || detectedMime !== declaredMime) {
+            cleanupUploadedFiles(req);
+            req.files = undefined;
+            return next(createUploadError(`Invalid or corrupted file content. Expected ${allowedLabel}.`, 400));
+          }
+        }
+
+        next();
+      });
+    },
   };
 };
 
@@ -271,7 +300,11 @@ const deleteFile = (relativeKeyOrUrl) => {
  */
 const buildPublicUrl = (req, relativeKey) => {
   if (!relativeKey) return null;
-  if (relativeKey.startsWith('http://') || relativeKey.startsWith('https://')) {
+  if (
+    relativeKey.startsWith('http://') ||
+    relativeKey.startsWith('https://') ||
+    relativeKey.startsWith('data:')
+  ) {
     return relativeKey;
   }
   const baseUrl = `${req.protocol}://${req.get('host')}`;

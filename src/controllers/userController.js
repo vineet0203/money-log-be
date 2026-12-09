@@ -224,6 +224,17 @@ exports.deleteAccount = async (req, res) => {
       'DELETE pay FROM pos_order_payments pay JOIN pos_orders ord ON pay.order_id = ord.id WHERE ord.user_id = ?',
       [userId]
     );
+    const [posConfigMedia] = await connection.query(
+      `SELECT cfg.store_logo_url, cfg.upi_qr_image_url
+       FROM pos_order_receipt_configs cfg
+       JOIN pos_orders ord ON cfg.order_id = ord.id
+       WHERE ord.user_id = ?`,
+      [userId]
+    );
+    const [posSettingMedia] = await connection.query(
+      'SELECT store_logo_url, upi_qr_image_url FROM pos_settings WHERE user_id = ?',
+      [userId]
+    );
     await connection.query(
       'DELETE cfg FROM pos_order_receipt_configs cfg JOIN pos_orders ord ON cfg.order_id = ord.id WHERE ord.user_id = ?',
       [userId]
@@ -290,6 +301,14 @@ exports.deleteAccount = async (req, res) => {
     for (const row of txReceipts) {
       if (row.receipt_url) {
         deleteFile(row.receipt_url);
+      }
+    }
+    for (const row of [...posSettingMedia, ...posConfigMedia]) {
+      if (row.store_logo_url && !String(row.store_logo_url).startsWith('data:')) {
+        deleteFile(row.store_logo_url);
+      }
+      if (row.upi_qr_image_url && !String(row.upi_qr_image_url).startsWith('data:')) {
+        deleteFile(row.upi_qr_image_url);
       }
     }
 

@@ -1,4 +1,5 @@
 const { pool } = require('../../config/db');
+const { buildPublicUrl } = require('../../services/storageService');
 const { createOrderSchema } = require('../../validations/pos/posOrderValidation');
 
 /**
@@ -41,14 +42,23 @@ async function ensureOrderCashierNameColumn() {
   }
 }
 
+function toStoredMediaKey(val) {
+  if (!val || typeof val !== 'string') return val;
+  const trimmed = val.trim();
+  if (trimmed.includes('/uploads/')) {
+    return 'uploads/' + trimmed.split('/uploads/')[1];
+  }
+  return trimmed;
+}
+
 /**
  * Format receipt config snapshot from DB row
  */
-function formatReceiptConfig(row) {
+function formatReceiptConfig(req, row) {
   if (!row) return null;
   return {
     storeName: row.store_name,
-    storeLogoUrl: row.store_logo_url,
+    storeLogoUrl: buildPublicUrl(req, row.store_logo_url) || row.store_logo_url,
     storeLogoInitial: row.store_logo_initial,
     storeTagline: row.store_tagline,
     phone: row.store_phone,
@@ -73,7 +83,7 @@ function formatReceiptConfig(row) {
     upiId: row.upi_id,
     upiPayeeName: row.upi_payee_name,
     upiQrType: row.upi_qr_type || 'default',
-    upiQrImageUrl: row.upi_qr_image_url,
+    upiQrImageUrl: buildPublicUrl(req, row.upi_qr_image_url) || row.upi_qr_image_url,
     taxes: typeof row.taxes_json === 'string' ? JSON.parse(row.taxes_json) : (row.taxes_json || []),
   };
 }
@@ -202,7 +212,7 @@ exports.createOrder = async (req, res) => {
     const configSnapshot = {
       order_id: orderId,
       store_name: reqCfg.storeName || curSettings.store_name || 'moneylog POS',
-      store_logo_url: reqCfg.storeLogoUrl !== undefined ? reqCfg.storeLogoUrl : curSettings.store_logo_url,
+      store_logo_url: toStoredMediaKey(reqCfg.storeLogoUrl !== undefined ? reqCfg.storeLogoUrl : curSettings.store_logo_url),
       store_logo_initial: reqCfg.storeLogoInitial || curSettings.store_logo_initial || 'M',
       store_tagline: reqCfg.storeTagline !== undefined ? reqCfg.storeTagline : curSettings.tagline,
       store_phone: reqCfg.phone !== undefined ? reqCfg.phone : curSettings.store_phone,
@@ -227,7 +237,7 @@ exports.createOrder = async (req, res) => {
       upi_id: reqCfg.upiId !== undefined ? reqCfg.upiId : curSettings.upi_id,
       upi_payee_name: reqCfg.upiPayeeName !== undefined ? reqCfg.upiPayeeName : curSettings.upi_payee_name,
       upi_qr_type: reqCfg.upiQrType || curSettings.upi_qr_type || 'auto',
-      upi_qr_image_url: reqCfg.upiQrImageUrl !== undefined ? reqCfg.upiQrImageUrl : curSettings.upi_qr_image_url,
+      upi_qr_image_url: toStoredMediaKey(reqCfg.upiQrImageUrl !== undefined ? reqCfg.upiQrImageUrl : curSettings.upi_qr_image_url),
       taxes_json: JSON.stringify(reqCfg.taxes || (curSettings.taxes ? (typeof curSettings.taxes === 'string' ? JSON.parse(curSettings.taxes) : curSettings.taxes) : [])),
     };
 
@@ -299,7 +309,7 @@ exports.createOrder = async (req, res) => {
           amount: Number(paymentAmount),
           reference_number: validated.payment_reference || null,
         },
-        receipt_config: formatReceiptConfig(configSnapshot),
+        receipt_config: formatReceiptConfig(req, configSnapshot),
       },
     });
   } catch (error) {
@@ -474,7 +484,7 @@ exports.getOrderById = async (req, res) => {
       `SELECT * FROM pos_order_receipt_configs WHERE order_id = ?`,
       [orderId]
     );
-    const receiptConfig = configRows.length > 0 ? formatReceiptConfig(configRows[0]) : null;
+    const receiptConfig = configRows.length > 0 ? formatReceiptConfig(req, configRows[0]) : null;
 
     res.json({
       success: true,
