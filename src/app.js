@@ -66,6 +66,7 @@ app.post('/api/webhook/stripe', express.raw({ type: 'application/json' }), billi
 
 app.use(
   express.json({
+    limit: '1mb',
     verify: (req, _res, buf) => {
       if (req.originalUrl && req.originalUrl.startsWith('/api/webhook')) {
         req.rawBody = buf;

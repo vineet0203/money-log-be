@@ -1,7 +1,7 @@
 const { z } = require('zod');
 
 const MAX_MEDIA_URL_LENGTH = 500;
-const MAX_QR_IMAGE_LENGTH = 262144; // 256 KB max for custom QR strings
+const MAX_QR_IMAGE_LENGTH = 1048576; // 1 MB max for custom QR base64 strings
 
 const SAFE_RASTER_DATA_URI_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/]+=*$/i;
 
