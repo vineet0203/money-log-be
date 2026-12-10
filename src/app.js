@@ -94,6 +94,10 @@ app.use('/api/billing', billingRoutes);
 app.use('/api/dev', devRoutes);
 app.use('/api/inquiries', inquiryRoutes);
 
+// Public receipt share links (must be outside /api/pos, which requires auth)
+const publicReceiptRoutes = require('./routes/publicReceiptRoutes');
+app.use('/api/public/receipts', publicReceiptRoutes);
+
 // POS Autonomous Subsystem
 const posRoutes = require('./routes/pos');
 app.use('/api/pos', posRoutes);

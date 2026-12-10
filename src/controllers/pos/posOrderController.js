@@ -2,6 +2,7 @@ const { pool } = require('../../config/db');
 const { buildPublicUrl } = require('../../services/storageService');
 const { createOrderSchema, markOrderPaidSchema } = require('../../validations/pos/posOrderValidation');
 const { renderPosReceiptHtml } = require('../../templates/posReceiptHtml');
+const { createReceiptToken, verifyReceiptToken } = require('../../utils/receiptShareToken');
 
 /**
  * Generate a sequential, professional order invoice number
@@ -569,6 +570,124 @@ exports.getOrderById = async (req, res) => {
 };
 
 /**
+ * Load an order + its frozen receipt config and render the canonical receipt HTML.
+ * Shared by the authenticated HTML endpoint and the public share link.
+ * Returns null when the order does not exist for this user.
+ */
+async function loadOrderReceipt(req, userId, orderId, paperWidth) {
+  await ensureOrderCustomerEmailColumn();
+  await ensureOrderCashierNameColumn();
+
+  const [orders] = await pool.query(
+    `SELECT * FROM pos_orders WHERE id = ? AND user_id = ?`,
+    [orderId, userId]
+  );
+
+  if (orders.length === 0) return null;
+
+  const order = orders[0];
+
+  const [items] = await pool.query(
+    `SELECT i.*, v.barcode, v.title AS variant_title, p.name AS product_name
+     FROM pos_order_items i
+     LEFT JOIN pos_product_variants v ON v.id = i.variant_id
+     LEFT JOIN pos_products p ON p.id = v.product_id
+     WHERE i.order_id = ?
+     ORDER BY i.id ASC`,
+    [orderId]
+  );
+
+  const [payments] = await pool.query(
+    `SELECT * FROM pos_order_payments WHERE order_id = ? ORDER BY id ASC`,
+    [orderId]
+  );
+
+  const [configRows] = await pool.query(
+    `SELECT * FROM pos_order_receipt_configs WHERE order_id = ?`,
+    [orderId]
+  );
+
+  let receiptConfig = configRows.length > 0 ? formatReceiptConfig(req, configRows[0]) : null;
+  if (!receiptConfig) {
+    const [settingsRows] = await pool.query(
+      'SELECT * FROM pos_settings WHERE user_id = ?',
+      [userId]
+    );
+    if (settingsRows.length > 0) {
+      const s = settingsRows[0];
+      let parsedTaxes = [];
+      try {
+        parsedTaxes = typeof s.taxes === 'string' ? JSON.parse(s.taxes) : s.taxes || [];
+      } catch {
+        parsedTaxes = [];
+      }
+      receiptConfig = {
+        storeName: s.store_name || 'moneylog POS',
+        storeLogoUrl: buildPublicUrl(req, s.store_logo_url),
+        storeLogoInitial: s.store_logo_initial || 'M',
+        storeTagline: s.tagline || '',
+        phone: s.store_phone || '',
+        email: s.store_email || '',
+        addressLine1: s.address_line1 || '',
+        addressLine2: s.address_line2 || '',
+        city: s.city || '',
+        state: s.state || '',
+        postalCode: s.postal_code || '',
+        gstTaxNumber: s.tax_number || '',
+        receiptHeaderNote: s.receipt_header_note || '',
+        receiptFooterNote: s.receipt_footer_note || 'Thank you for your purchase!',
+        returnPolicy: s.return_policy || '',
+        currencySymbol: s.currency_symbol || '$',
+        taxes: parsedTaxes,
+        upiId: s.upi_id || '',
+        upiPayeeName: s.upi_payee_name || '',
+        upiQrType: s.upi_qr_type || 'custom',
+        upiQrImageUrl: buildPublicUrl(req, s.upi_qr_image_url),
+        paperSize: s.paper_size || '80mm',
+        showTaxBreakdown: Boolean(s.show_tax_breakdown),
+        showCashierName: Boolean(s.show_cashier_name),
+        cashierName: s.cashier_name || '',
+        showCustomerInfo: Boolean(s.show_customer_info),
+        showUpiQrOnReceipt: Boolean(s.show_upi_qr_on_receipt),
+      };
+    }
+  }
+
+  const resolvedPaperWidth = paperWidth || receiptConfig?.paperSize || '80mm';
+  const html = renderPosReceiptHtml({
+    data: {
+      orderNumber: order.order_number,
+      title: 'Tax Invoice / Receipt',
+      date: order.created_at || order.order_date,
+      registerLabel: order.register_label || 'Terminal #01',
+      cashierName: receiptConfig?.cashierName,
+      customerName: order.customer_name || 'Walk-in Customer',
+      customerPhone: order.customer_phone,
+      customerEmail: order.customer_email,
+      items: items.map((it) => ({
+        id: it.id,
+        name: it.item_name,
+        sku: it.sku,
+        barcode: it.barcode,
+        qty: Number(it.quantity),
+        price: Number(it.unit_price),
+        total: Number(it.total_amount),
+      })),
+      subtotal: Number(order.subtotal),
+      discountTotal: Number(order.discount_total || 0),
+      taxTotal: Number(order.tax_total || 0),
+      grandTotal: Number(order.grand_total),
+      paymentMode: payments[0]?.payment_mode || 'Cash',
+      paymentReference: payments[0]?.reference_number || undefined,
+    },
+    settings: receiptConfig || {},
+    paperWidth: resolvedPaperWidth,
+  });
+
+  return { order, receiptConfig, html, paperWidth: resolvedPaperWidth };
+}
+
+/**
  * GET /api/pos/orders/:id/receipt/html
  * Render canonical receipt HTML for an existing order
  */
@@ -581,115 +700,11 @@ exports.getOrderReceiptHtml = async (req, res) => {
   }
 
   try {
-    await ensureOrderCustomerEmailColumn();
-    await ensureOrderCashierNameColumn();
-
-    const [orders] = await pool.query(
-      `SELECT * FROM pos_orders WHERE id = ? AND user_id = ?`,
-      [orderId, userId]
-    );
-
-    if (orders.length === 0) {
+    const result = await loadOrderReceipt(req, userId, orderId, req.query.paperWidth);
+    if (!result) {
       return res.status(404).json({ success: false, error: 'Order not found' });
     }
-
-    const order = orders[0];
-
-    const [items] = await pool.query(
-      `SELECT i.*, v.barcode, v.title AS variant_title, p.name AS product_name
-       FROM pos_order_items i
-       LEFT JOIN pos_product_variants v ON v.id = i.variant_id
-       LEFT JOIN pos_products p ON p.id = v.product_id
-       WHERE i.order_id = ?
-       ORDER BY i.id ASC`,
-      [orderId]
-    );
-
-    const [payments] = await pool.query(
-      `SELECT * FROM pos_order_payments WHERE order_id = ? ORDER BY id ASC`,
-      [orderId]
-    );
-
-    const [configRows] = await pool.query(
-      `SELECT * FROM pos_order_receipt_configs WHERE order_id = ?`,
-      [orderId]
-    );
-
-    let receiptConfig = configRows.length > 0 ? formatReceiptConfig(req, configRows[0]) : null;
-    if (!receiptConfig) {
-      const [settingsRows] = await pool.query(
-        'SELECT * FROM pos_settings WHERE user_id = ?',
-        [userId]
-      );
-      if (settingsRows.length > 0) {
-        const s = settingsRows[0];
-        let parsedTaxes = [];
-        try {
-          parsedTaxes = typeof s.taxes === 'string' ? JSON.parse(s.taxes) : s.taxes || [];
-        } catch {
-          parsedTaxes = [];
-        }
-        receiptConfig = {
-          storeName: s.store_name || 'moneylog POS',
-          storeLogoUrl: buildPublicUrl(req, s.store_logo_url),
-          storeLogoInitial: s.store_logo_initial || 'M',
-          storeTagline: s.tagline || '',
-          phone: s.store_phone || '',
-          email: s.store_email || '',
-          addressLine1: s.address_line1 || '',
-          addressLine2: s.address_line2 || '',
-          city: s.city || '',
-          state: s.state || '',
-          postalCode: s.postal_code || '',
-          gstTaxNumber: s.tax_number || '',
-          receiptHeaderNote: s.receipt_header_note || '',
-          receiptFooterNote: s.receipt_footer_note || 'Thank you for your purchase!',
-          returnPolicy: s.return_policy || '',
-          currencySymbol: s.currency_symbol || '$',
-          taxes: parsedTaxes,
-          upiId: s.upi_id || '',
-          upiPayeeName: s.upi_payee_name || '',
-          upiQrType: s.upi_qr_type || 'custom',
-          upiQrImageUrl: buildPublicUrl(req, s.upi_qr_image_url),
-          paperSize: s.paper_size || '80mm',
-          showTaxBreakdown: Boolean(s.show_tax_breakdown),
-          showCashierName: Boolean(s.show_cashier_name),
-          cashierName: s.cashier_name || '',
-          showCustomerInfo: Boolean(s.show_customer_info),
-          showUpiQrOnReceipt: Boolean(s.show_upi_qr_on_receipt),
-        };
-      }
-    }
-
-    const html = renderPosReceiptHtml({
-      data: {
-        orderNumber: order.order_number,
-        title: 'Tax Invoice / Receipt',
-        date: order.created_at || order.order_date,
-        registerLabel: order.register_label || 'Terminal #01',
-        cashierName: receiptConfig?.cashierName,
-        customerName: order.customer_name || 'Walk-in Customer',
-        customerPhone: order.customer_phone,
-        customerEmail: order.customer_email,
-        items: items.map((it) => ({
-          id: it.id,
-          name: it.item_name,
-          sku: it.sku,
-          barcode: it.barcode,
-          qty: Number(it.quantity),
-          price: Number(it.unit_price),
-          total: Number(it.total_amount),
-        })),
-        subtotal: Number(order.subtotal),
-        discountTotal: Number(order.discount_total || 0),
-        taxTotal: Number(order.tax_total || 0),
-        grandTotal: Number(order.grand_total),
-        paymentMode: payments[0]?.payment_mode || 'Cash',
-        paymentReference: payments[0]?.reference_number || undefined,
-      },
-      settings: receiptConfig || {},
-      paperWidth: req.query.paperWidth || receiptConfig?.paperSize || '80mm',
-    });
+    const { html } = result;
 
     if (req.query.raw === '1') {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -700,6 +715,89 @@ exports.getOrderReceiptHtml = async (req, res) => {
   } catch (error) {
     console.error('Error rendering order receipt HTML:', error);
     res.status(500).json({ success: false, error: 'Failed to render receipt HTML' });
+  }
+};
+
+function frontendBaseUrl() {
+  return (process.env.FRONTEND_URL || 'https://moneylog.com').split(',')[0].trim().replace(/\/$/, '');
+}
+
+/**
+ * POST /api/pos/orders/:id/receipt/share-link
+ * Create a signed public link for the receipt (view + client-side PDF download)
+ * and a ready-made WhatsApp share URL.
+ */
+exports.createReceiptShareLink = async (req, res) => {
+  const userId = req.user.id;
+  const orderId = parseInt(req.params.id, 10);
+
+  if (isNaN(orderId)) {
+    return res.status(400).json({ success: false, error: 'Invalid order ID' });
+  }
+
+  try {
+    const [orders] = await pool.query(
+      'SELECT id, order_number, customer_phone, grand_total FROM pos_orders WHERE id = ? AND user_id = ?',
+      [orderId, userId]
+    );
+    if (orders.length === 0) {
+      return res.status(404).json({ success: false, error: 'Order not found' });
+    }
+    const order = orders[0];
+
+    const token = createReceiptToken(orderId, userId);
+    // Public page lives on the web app; it fetches GET /api/public/receipts/:token
+    const url = `${frontendBaseUrl()}/receipt/${token}`;
+    const pdfUrl = url; // same page; customer taps "Download PDF" there
+
+    const message =
+      (req.body && typeof req.body.message === 'string' && req.body.message.trim()) ||
+      `Thank you for your purchase! Here is your receipt ${order.order_number}: ${pdfUrl}`;
+    const phone = String((req.body && req.body.phone) || order.customer_phone || '').replace(/\D/g, '');
+    const whatsappUrl = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
+
+    return res.json({ success: true, url, pdfUrl, whatsappUrl });
+  } catch (error) {
+    console.error('Error creating receipt share link:', error);
+    res.status(500).json({ success: false, error: 'Failed to create receipt link' });
+  }
+};
+
+/**
+ * GET /api/public/receipts/:token   (no auth)
+ * Returns the canonical receipt HTML + meta for the public web page (/receipt/:token).
+ * The web page renders it and builds the PDF in the browser - nothing is stored server-side.
+ * ?paperWidth=58mm|80mm overrides the configured width.
+ */
+exports.getPublicReceipt = async (req, res) => {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+
+  const decoded = verifyReceiptToken(req.params.token);
+  if (!decoded) {
+    return res.status(404).json({ success: false, error: 'This receipt link is invalid or has expired' });
+  }
+
+  try {
+    const result = await loadOrderReceipt(req, decoded.userId, decoded.orderId, req.query.paperWidth);
+    if (!result) {
+      return res.status(404).json({ success: false, error: 'Receipt not found' });
+    }
+
+    const { order, receiptConfig, html, paperWidth } = result;
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    return res.json({
+      success: true,
+      html,
+      paperWidth,
+      orderNumber: order.order_number,
+      storeName: receiptConfig?.storeName || 'moneylog POS',
+      currencySymbol: receiptConfig?.currencySymbol || '$',
+      grandTotal: Number(order.grand_total || 0),
+      date: order.created_at || order.order_date,
+    });
+  } catch (error) {
+    console.error('Error rendering public receipt:', error);
+    return res.status(500).json({ success: false, error: 'Could not load receipt' });
   }
 };
 
