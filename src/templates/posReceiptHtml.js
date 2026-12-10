@@ -147,6 +147,8 @@ function renderPosReceiptHtml({ data = {}, settings = {}, paperWidth = '80mm' })
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
       background: transparent;
       color: #001c38;
+      line-height: 1.4;
+      -webkit-font-smoothing: antialiased;
       display: flex;
       justify-content: center;
       padding: 4px;
@@ -159,6 +161,7 @@ function renderPosReceiptHtml({ data = {}, settings = {}, paperWidth = '80mm' })
       border-radius: 16px;
       padding: 20px;
       font-size: ${safePaperWidth === '58mm' ? '10px' : '11px'};
+      line-height: 1.4;
       box-shadow: 0 4px 20px -2px rgba(0,0,0,0.06), 0 2px 6px -1px rgba(0,0,0,0.04);
     }
     .header { text-align: center; margin-bottom: 12px; }
@@ -179,7 +182,7 @@ function renderPosReceiptHtml({ data = {}, settings = {}, paperWidth = '80mm' })
     .header-note { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 9.5px; color: #d97706; margin: 8px 0; }
     .header-note-line { width: 32px; height: 1px; background: #fde68a; }
     .doc-badge {
-      display: inline-block; margin-top: 6px; padding: 3px 12px;
+      display: inline-block; margin-top: 8px; padding: 4px 12px; line-height: 14px;
       border: 1px solid #cbd5e1; background: rgba(248, 250, 252, 0.9);
       font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; font-size: 11px;
     }
@@ -190,15 +193,17 @@ function renderPosReceiptHtml({ data = {}, settings = {}, paperWidth = '80mm' })
       margin-bottom: 12px;
       font-size: 10px;
     }
-    .meta-row { display: flex; justify-content: space-between; align-items: center; padding: 2px 0; gap: 8px; }
+    .meta-row { display: flex; justify-content: space-between; align-items: flex-start; padding: 2px 0; gap: 8px; line-height: 14px; }
     .meta-label { color: #64748b; }
     .meta-val { color: #1e293b; font-weight: 600; text-align: right; word-break: break-word; }
-    .customer-block { margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(241, 245, 249, 0.95); }
+    .customer-block { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(241, 245, 249, 0.95); }
     .table-head {
       display: grid;
       grid-template-columns: 22px 1fr 44px 68px;
       background: rgba(241, 245, 249, 0.9);
-      padding: 6px 8px;
+      align-items: center;
+      padding: 6px 2px;
+      line-height: 14px;
       font-weight: 700;
       font-size: 10px;
       text-transform: uppercase;
@@ -213,30 +218,29 @@ function renderPosReceiptHtml({ data = {}, settings = {}, paperWidth = '80mm' })
       display: grid;
       grid-template-columns: 22px 1fr 44px 68px;
       align-items: start;
-      padding: 5px 2px;
+      padding: 6px 2px;
+      line-height: 1.35;
       border-bottom: 1px solid #f1f5f9;
       font-size: 10.5px;
     }
     .item-row:last-child { border-bottom: none; }
     .item-name { font-weight: 600; color: #1e293b; line-height: 1.25; }
     .variant { color: #64748b; font-weight: 400; }
-    .item-sub { font-size: 9px; color: #94a3b8; margin-top: 2px; }
+    .item-sub { font-size: 9px; line-height: 12px; color: #94a3b8; margin-top: 2px; }
     .empty-items { padding: 24px 0; text-align: center; color: #94a3b8; font-style: italic; font-size: 11px; }
     .totals { border-top: 1px dashed #cbd5e1; padding-top: 8px; margin-top: 10px; margin-bottom: 12px; font-size: 10.5px; }
-    .calc-row { display: flex; justify-content: space-between; padding: 2px 0; color: #475569; }
+    .calc-row { display: flex; justify-content: space-between; align-items: center; padding: 2px 0; line-height: 14px; color: #475569; }
     .discount-row { color: #059669; }
     .tax-row { color: #64748b; font-size: 10px; }
     .grand-total {
       display: flex; justify-content: space-between; align-items: center;
-      font-size: 13px; font-weight: 700; color: #0f172a;
-      padding-top: 6px; margin-top: 4px; border-top: 1px solid #cbd5e1;
+      font-size: 13px; font-weight: 700; color: #0f172a; line-height: 20px;
+      padding-top: 8px; margin-top: 8px; border-top: 1px solid #cbd5e1;
     }
     .grand-amount { font-size: 14px; color: #001c38; font-weight: 700; }
     .tender-box {
       border-top: 1px dashed #cbd5e1;
-      background: rgba(248, 250, 252, 0.8);
-      padding: 8px;
-      border-radius: 8px;
+      padding: 8px 0;
       margin-bottom: 12px;
       font-size: 10px;
     }
@@ -247,16 +251,16 @@ function renderPosReceiptHtml({ data = {}, settings = {}, paperWidth = '80mm' })
       padding: 10px;
       margin: 8px 0 12px;
     }
-    .upi-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .upi-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; line-height: 14px; }
     .upi-title { font-size: 11px; font-weight: 700; color: #0f172a; }
     .upi-badge { font-size: 8.5px; color: #94a3b8; text-transform: uppercase; }
     .upi-body { display: flex; align-items: center; gap: 10px; }
-    .upi-qr { background: #fff; padding: 4px; border: 1px solid #e2e8f0; border-radius: 4px; width: 64px; height: 64px; display: flex; align-items: center; justify-content: center; }
+    .upi-qr { flex-shrink: 0; background: #fff; padding: 4px; border: 1px solid #e2e8f0; border-radius: 4px; width: 64px; height: 64px; display: flex; align-items: center; justify-content: center; }
     .upi-qr img { width: 56px; height: 56px; object-fit: contain; }
-    .upi-info { flex: 1; font-size: 9px; line-height: 1.35; }
-    .upi-payee { font-weight: 600; color: #1e293b; margin-bottom: 3px; }
-    .upi-id { background: #fff; border: 1px solid #e2e8f0; padding: 2px 6px; border-radius: 4px; text-align: center; font-weight: 500; color: #334155; word-break: break-all; }
-    .upi-apps { font-size: 8px; color: #64748b; text-align: center; margin-top: 3px; }
+    .upi-info { flex: 1; min-width: 0; font-size: 9px; line-height: 13px; }
+    .upi-payee { font-weight: 600; color: #1e293b; margin-bottom: 4px; }
+    .upi-id { background: #fff; border: 1px solid #e2e8f0; padding: 3px 6px; line-height: 13px; border-radius: 4px; text-align: center; font-weight: 500; color: #334155; word-break: break-all; }
+    .upi-apps { font-size: 8px; line-height: 12px; color: #64748b; text-align: center; margin-top: 4px; }
     .footer { text-align: center; padding-top: 8px; border-top: 1px dashed #cbd5e1; font-size: 10px; }
     .flourish { color: #f59e0b; font-size: 14px; line-height: 1; margin-bottom: 3px; }
     .footer-note { font-weight: 700; color: #1e293b; line-height: 1.35; }
@@ -264,7 +268,7 @@ function renderPosReceiptHtml({ data = {}, settings = {}, paperWidth = '80mm' })
     .barcode-wrap { padding-top: 8px; display: flex; flex-direction: column; align-items: center; }
     .barcode { display: flex; gap: 2px; height: 24px; align-items: center; }
     .bar { background: #1e293b; height: 100%; }
-    .barcode-text { font-size: 8px; letter-spacing: 0.14em; color: #94a3b8; margin-top: 3px; }
+    .barcode-text { font-size: 8px; line-height: 12px; letter-spacing: 0.14em; color: #94a3b8; margin-top: 4px; }
     @media print {
       @page { size: ${safePaperWidth} auto; margin: 0mm; }
       body { padding: 2mm 1mm; background: #fff; }
