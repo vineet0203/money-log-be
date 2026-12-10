@@ -417,7 +417,7 @@ exports.createCheckoutSession = async (req, res) => {
         font_family: 'inter',
         logo: {
           type: 'url',
-          url: 'https://moneylog.com/logo/logo_text.png',
+          url: 'https://moneylog.com/logo/logo_with_tag.png',
         },
       },
       success_url: resolvedSuccessUrl,

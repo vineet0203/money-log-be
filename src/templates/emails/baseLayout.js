@@ -5,7 +5,7 @@
 function renderBaseLayout({ title, content, previewText = '' }) {
   const currentYear = new Date().getFullYear();
   const webUrl = (process.env.FRONTEND_URL || process.env.APP_URL || 'https://moneylog.com').replace(/\/$/, '');
-  const logoUrl = `${webUrl}/logo/logo_text.png`;
+  const logoUrl = `${webUrl}/logo/logo_with_tag.png`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -54,9 +54,9 @@ function renderBaseLayout({ title, content, previewText = '' }) {
                         <img 
                           src="${logoUrl}" 
                           alt="moneylog" 
-                          width="170" 
-                          height="38" 
-                          style="display: block; width: 170px; height: auto; max-height: 42px; border: 0; outline: none; margin: 0 auto;"
+                          width="220" 
+                          height="55" 
+                          style="display: block; width: 220px; height: auto; max-height: 58px; border: 0; outline: none; margin: 0 auto;"
                         />
                       </a>
                     </td>
