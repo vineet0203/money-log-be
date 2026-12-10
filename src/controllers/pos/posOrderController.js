@@ -752,7 +752,15 @@ exports.createReceiptShareLink = async (req, res) => {
 
     const message =
       (req.body && typeof req.body.message === 'string' && req.body.message.trim()) ||
-      `Thank you for your purchase! Here is your receipt ${order.order_number}: ${pdfUrl}`;
+      [
+        `🧾 *Receipt ${order.order_number}*`,
+        '_Thank you for your purchase!_',
+        '',
+        `📄 *View & download your receipt (PDF):*`,
+        pdfUrl,
+        '',
+        '_⚡ Powered by moneylog.com_',
+      ].join('\n');
     const phone = String((req.body && req.body.phone) || order.customer_phone || '').replace(/\D/g, '');
     const whatsappUrl = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
 
