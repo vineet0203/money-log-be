@@ -74,7 +74,7 @@ exports.getSalesSummary = async (req, res) => {
         COALESCE(SUM(o.tax_total), 0) as total_tax,
         COALESCE(SUM(o.grand_total), 0) as total_net_sales
        FROM pos_orders o
-       WHERE o.user_id = ? AND o.status != 'voided' ${dateCond.sql}`,
+       WHERE o.user_id = ? AND o.status NOT IN ('voided', 'pending') ${dateCond.sql}`,
       [userId, ...dateCond.params]
     );
 
@@ -91,7 +91,7 @@ exports.getSalesSummary = async (req, res) => {
       `SELECT COALESCE(SUM(oi.quantity), 0) as total_items_sold
        FROM pos_order_items oi
        JOIN pos_orders o ON o.id = oi.order_id
-       WHERE o.user_id = ? AND o.status != 'voided' ${dateCond.sql}`,
+       WHERE o.user_id = ? AND o.status NOT IN ('voided', 'pending') ${dateCond.sql}`,
       [userId, ...dateCond.params]
     );
     const totalItemsSold = Number(itemRows[0]?.total_items_sold || 0);
@@ -104,7 +104,7 @@ exports.getSalesSummary = async (req, res) => {
         COALESCE(SUM(o.grand_total + o.discount_total), 0) as gross,
         COALESCE(SUM(o.grand_total), 0) as net
        FROM pos_orders o
-       WHERE o.user_id = ? AND o.status != 'voided' ${dateCond.sql}
+       WHERE o.user_id = ? AND o.status NOT IN ('voided', 'pending') ${dateCond.sql}
        GROUP BY DATE(o.created_at)
        ORDER BY DATE(o.created_at) ASC`,
       [userId, ...dateCond.params]
@@ -124,7 +124,7 @@ exports.getSalesSummary = async (req, res) => {
         COUNT(*) as orders,
         COALESCE(SUM(o.grand_total), 0) as sales
        FROM pos_orders o
-       WHERE o.user_id = ? AND o.status != 'voided' ${dateCond.sql}
+       WHERE o.user_id = ? AND o.status NOT IN ('voided', 'pending') ${dateCond.sql}
        GROUP BY HOUR(o.created_at)
        ORDER BY HOUR(o.created_at) ASC`,
       [userId, ...dateCond.params]
@@ -199,7 +199,7 @@ exports.getProductSales = async (req, res) => {
        LEFT JOIN pos_product_variants pv ON pv.id = oi.variant_id
        LEFT JOIN pos_products p ON p.id = pv.product_id
        LEFT JOIN pos_categories c ON c.id = p.category_id
-       WHERE o.user_id = ? AND o.status != 'voided' ${dateCond.sql} ${categoryClause}
+       WHERE o.user_id = ? AND o.status NOT IN ('voided', 'pending') ${dateCond.sql} ${categoryClause}
        GROUP BY oi.sku, oi.item_name, c.name
        ORDER BY net_revenue DESC`,
       params
@@ -257,7 +257,7 @@ exports.getCategorySales = async (req, res) => {
        LEFT JOIN pos_product_variants pv ON pv.id = oi.variant_id
        LEFT JOIN pos_products p ON p.id = pv.product_id
        LEFT JOIN pos_categories c ON c.id = p.category_id
-       WHERE o.user_id = ? AND o.status != 'voided' ${dateCond.sql}
+       WHERE o.user_id = ? AND o.status NOT IN ('voided', 'pending') ${dateCond.sql}
        GROUP BY c.name
        ORDER BY revenue DESC`,
       [userId, ...dateCond.params]
@@ -311,7 +311,7 @@ exports.getProfitMargins = async (req, res) => {
         COALESCE(SUM(oi.unit_cost * oi.quantity), 0) as total_cogs
        FROM pos_order_items oi
        JOIN pos_orders o ON o.id = oi.order_id
-       WHERE o.user_id = ? AND o.status != 'voided' ${dateCond.sql}`,
+       WHERE o.user_id = ? AND o.status NOT IN ('voided', 'pending') ${dateCond.sql}`,
       [userId, ...dateCond.params]
     );
 
@@ -349,7 +349,7 @@ exports.getProfitMargins = async (req, res) => {
        LEFT JOIN pos_product_variants pv ON pv.id = oi.variant_id
        LEFT JOIN pos_products p ON p.id = pv.product_id
        LEFT JOIN pos_categories c ON c.id = p.category_id
-       WHERE o.user_id = ? AND o.status != 'voided' ${dateCond.sql}
+       WHERE o.user_id = ? AND o.status NOT IN ('voided', 'pending') ${dateCond.sql}
        GROUP BY oi.sku, oi.item_name, c.name, pv.selling_price, pv.cost_price
        ORDER BY profit DESC`,
       [userId, ...dateCond.params]
@@ -544,7 +544,7 @@ exports.getPaymentSummary = async (req, res) => {
         COALESCE(SUM(op.amount), 0) as total_amount
        FROM pos_order_payments op
        JOIN pos_orders o ON o.id = op.order_id
-       WHERE o.user_id = ? AND o.status != 'voided' ${dateCond.sql}
+       WHERE o.user_id = ? AND o.status NOT IN ('voided', 'pending') ${dateCond.sql}
        GROUP BY op.payment_mode
        ORDER BY total_amount DESC`,
       [userId, ...dateCond.params]
@@ -613,7 +613,7 @@ exports.getReturnsRefunds = async (req, res) => {
     const [salesSummary] = await pool.query(
       `SELECT COALESCE(SUM(grand_total), 0) as total_sales
        FROM pos_orders
-       WHERE user_id = ? AND status != 'voided' ${dateCondOrders.sql}`,
+       WHERE user_id = ? AND status NOT IN ('voided', 'pending') ${dateCondOrders.sql}`,
       [userId, ...dateCondOrders.params]
     );
 

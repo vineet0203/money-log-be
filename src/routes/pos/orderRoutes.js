@@ -7,6 +7,9 @@ router.use(verifyToken);
 
 router.get('/', orderController.getOrders);
 router.post('/', orderController.createOrder);
+router.post('/receipt/preview-html', orderController.previewReceiptHtml);
+router.post('/:id/mark-paid', orderController.markOrderPaid);
+router.get('/:id/receipt/html', orderController.getOrderReceiptHtml);
 router.get('/:id', orderController.getOrderById);
 
 module.exports = router;

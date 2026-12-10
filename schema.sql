@@ -507,7 +507,7 @@ CREATE TABLE `pos_orders` (
   `discount_total` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   `tax_total` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   `grand_total` DECIMAL(14,2) NOT NULL,
-  `status` ENUM('completed', 'refunded', 'partially_refunded', 'exchanged', 'voided') NOT NULL DEFAULT 'completed',
+  `status` ENUM('pending', 'completed', 'refunded', 'partially_refunded', 'exchanged', 'voided') NOT NULL DEFAULT 'completed',
   `notes` TEXT DEFAULT NULL,
   `order_date` DATE NOT NULL,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

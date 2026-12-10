@@ -24,6 +24,7 @@ const createOrderSchema = z.object({
   grand_total: z.coerce.number().min(0, 'Grand total must be >= 0'),
   notes: z.string().trim().nullable().optional(),
   payment_mode: z.enum(['Cash', 'Card', 'UPI', 'Bank Transfer', 'Store Credit']).default('Cash'),
+  status: z.enum(['pending', 'completed']).default('completed'),
   payment_amount: z.coerce.number().min(0).optional(),
   payment_reference: z.string().trim().max(100).nullable().optional(),
   receipt_config: z.record(z.any()).superRefine((cfg, ctx) => {
@@ -59,7 +60,14 @@ const createOrderSchema = z.object({
   items: z.array(orderItemSchema).min(1, 'At least one item is required in the sale order'),
 });
 
+const markOrderPaidSchema = z.object({
+  payment_mode: z.enum(['Cash', 'Card', 'UPI', 'Bank Transfer', 'Store Credit']).default('Cash'),
+  payment_amount: z.coerce.number().min(0).optional(),
+  payment_reference: z.string().trim().max(100).nullable().optional(),
+});
+
 module.exports = {
   createOrderSchema,
   orderItemSchema,
+  markOrderPaidSchema,
 };

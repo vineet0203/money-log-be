@@ -106,6 +106,7 @@ exports.getStats = async (req, res) => {
       // Live Inventory Health
       pool.query(
         `SELECT 
+          COUNT(DISTINCT product_id) as total_products,
           COUNT(*) as total_skus,
           COALESCE(SUM(CASE WHEN stock_quantity <= 0 THEN 1 ELSE 0 END), 0) as out_of_stock_count,
           COALESCE(SUM(CASE WHEN stock_quantity > 0 AND stock_quantity <= min_stock_alert THEN 1 ELSE 0 END), 0) as low_stock_count,
@@ -167,6 +168,7 @@ exports.getStats = async (req, res) => {
 
     // Parse Inventory
     const inv = inventoryRows[0] || {};
+    const totalProducts = Number(inv.total_products || 0);
     const totalSkus = Number(inv.total_skus || 0);
     const outOfStockCount = Number(inv.out_of_stock_count || 0);
     const lowStockCount = Number(inv.low_stock_count || 0);
@@ -202,6 +204,7 @@ exports.getStats = async (req, res) => {
           digitalPercent,
         },
         inventory: {
+          totalProducts,
           totalSkus,
           outOfStockCount,
           lowStockCount,

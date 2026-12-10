@@ -1,6 +1,7 @@
 const { pool } = require('../../config/db');
 const { buildPublicUrl } = require('../../services/storageService');
-const { createOrderSchema } = require('../../validations/pos/posOrderValidation');
+const { createOrderSchema, markOrderPaidSchema } = require('../../validations/pos/posOrderValidation');
+const { renderPosReceiptHtml } = require('../../templates/posReceiptHtml');
 
 /**
  * Generate a sequential, professional order invoice number
@@ -24,6 +25,25 @@ async function generateOrderNumber(connection, userId) {
   }
 
   return orderNumber;
+}
+
+let hasCheckedOrderPendingStatus = false;
+async function ensureOrderPendingStatusEnum() {
+  if (hasCheckedOrderPendingStatus) return;
+  try {
+    const [cols] = await pool.query(
+      "SELECT COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pos_orders' AND COLUMN_NAME = 'status'"
+    );
+    const colType = String(cols[0]?.COLUMN_TYPE || '');
+    if (colType && !colType.includes("'pending'")) {
+      await pool.query(
+        "ALTER TABLE pos_orders MODIFY COLUMN status ENUM('pending', 'completed', 'refunded', 'partially_refunded', 'exchanged', 'voided') NOT NULL DEFAULT 'completed'"
+      );
+    }
+    hasCheckedOrderPendingStatus = true;
+  } catch (err) {
+    console.warn('Could not check or update pos_orders.status enum:', err.message);
+  }
 }
 
 let hasCheckedOrderCashierColumn = false;
@@ -132,7 +152,9 @@ exports.createOrder = async (req, res) => {
     }
 
     await ensureOrderCustomerEmailColumn();
+    await ensureOrderPendingStatusEnum();
 
+    const orderStatus = validated.status === 'pending' ? 'pending' : 'completed';
     const orderNumber = await generateOrderNumber(connection, userId);
     const orderDate = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
 
@@ -141,7 +163,7 @@ exports.createOrder = async (req, res) => {
       `INSERT INTO pos_orders (
         user_id, order_number, register_label, customer_name, customer_phone, customer_email,
         subtotal, discount_total, tax_total, grand_total, status, notes, order_date
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         userId,
         orderNumber,
@@ -153,6 +175,7 @@ exports.createOrder = async (req, res) => {
         validated.discount_total || 0,
         validated.tax_total || 0,
         validated.grand_total,
+        orderStatus,
         validated.notes || null,
         orderDate,
       ]
@@ -202,22 +225,32 @@ exports.createOrder = async (req, res) => {
       });
     }
 
-    // 3. Insert payment record
+    // 3. Insert payment record only when order is completed (not pending)
     const paymentAmount = validated.payment_amount !== undefined 
       ? validated.payment_amount 
       : validated.grand_total;
 
-    const [paymentResult] = await connection.query(
-      `INSERT INTO pos_order_payments (
-        order_id, payment_mode, amount, reference_number
-      ) VALUES (?, ?, ?, ?)`,
-      [
-        orderId,
-        validated.payment_mode || 'Cash',
-        paymentAmount,
-        validated.payment_reference || null,
-      ]
-    );
+    let paymentRecord = null;
+    if (orderStatus === 'completed') {
+      const [paymentResult] = await connection.query(
+        `INSERT INTO pos_order_payments (
+          order_id, payment_mode, amount, reference_number
+        ) VALUES (?, ?, ?, ?)`,
+        [
+          orderId,
+          validated.payment_mode || 'Cash',
+          paymentAmount,
+          validated.payment_reference || null,
+        ]
+      );
+      paymentRecord = {
+        id: paymentResult.insertId,
+        order_id: orderId,
+        payment_mode: validated.payment_mode || 'Cash',
+        amount: Number(paymentAmount),
+        reference_number: validated.payment_reference || null,
+      };
+    }
 
     // 4. Save frozen receipt configuration snapshot in pos_order_receipt_configs
     await ensureOrderCashierNameColumn();
@@ -306,7 +339,7 @@ exports.createOrder = async (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: 'Sale completed successfully',
+      message: orderStatus === 'pending' ? 'Pending order created' : 'Sale completed successfully',
       data: {
         id: orderId,
         order_number: orderNumber,
@@ -318,17 +351,11 @@ exports.createOrder = async (req, res) => {
         discount_total: Number(validated.discount_total || 0),
         tax_total: Number(validated.tax_total || 0),
         grand_total: Number(validated.grand_total),
-        status: 'completed',
+        status: orderStatus,
         notes: validated.notes || null,
         order_date: orderDate,
         items: insertedItems,
-        payment: {
-          id: paymentResult.insertId,
-          order_id: orderId,
-          payment_mode: validated.payment_mode || 'Cash',
-          amount: Number(paymentAmount),
-          reference_number: validated.payment_reference || null,
-        },
+        payment: paymentRecord,
         receipt_config: formatReceiptConfig(req, configSnapshot),
       },
     });
@@ -538,5 +565,259 @@ exports.getOrderById = async (req, res) => {
   } catch (error) {
     console.error('Error fetching order by ID:', error);
     res.status(500).json({ success: false, error: 'Failed to fetch order details' });
+  }
+};
+
+/**
+ * GET /api/pos/orders/:id/receipt/html
+ * Render canonical receipt HTML for an existing order
+ */
+exports.getOrderReceiptHtml = async (req, res) => {
+  const userId = req.user.id;
+  const orderId = parseInt(req.params.id, 10);
+
+  if (isNaN(orderId)) {
+    return res.status(400).json({ success: false, error: 'Invalid order ID' });
+  }
+
+  try {
+    await ensureOrderCustomerEmailColumn();
+    await ensureOrderCashierNameColumn();
+
+    const [orders] = await pool.query(
+      `SELECT * FROM pos_orders WHERE id = ? AND user_id = ?`,
+      [orderId, userId]
+    );
+
+    if (orders.length === 0) {
+      return res.status(404).json({ success: false, error: 'Order not found' });
+    }
+
+    const order = orders[0];
+
+    const [items] = await pool.query(
+      `SELECT i.*, v.barcode, v.title AS variant_title, p.name AS product_name
+       FROM pos_order_items i
+       LEFT JOIN pos_product_variants v ON v.id = i.variant_id
+       LEFT JOIN pos_products p ON p.id = v.product_id
+       WHERE i.order_id = ?
+       ORDER BY i.id ASC`,
+      [orderId]
+    );
+
+    const [payments] = await pool.query(
+      `SELECT * FROM pos_order_payments WHERE order_id = ? ORDER BY id ASC`,
+      [orderId]
+    );
+
+    const [configRows] = await pool.query(
+      `SELECT * FROM pos_order_receipt_configs WHERE order_id = ?`,
+      [orderId]
+    );
+
+    let receiptConfig = configRows.length > 0 ? formatReceiptConfig(req, configRows[0]) : null;
+    if (!receiptConfig) {
+      const [settingsRows] = await pool.query(
+        'SELECT * FROM pos_settings WHERE user_id = ?',
+        [userId]
+      );
+      if (settingsRows.length > 0) {
+        const s = settingsRows[0];
+        let parsedTaxes = [];
+        try {
+          parsedTaxes = typeof s.taxes === 'string' ? JSON.parse(s.taxes) : s.taxes || [];
+        } catch {
+          parsedTaxes = [];
+        }
+        receiptConfig = {
+          storeName: s.store_name || 'moneylog POS',
+          storeLogoUrl: buildPublicUrl(req, s.store_logo_url),
+          storeLogoInitial: s.store_logo_initial || 'M',
+          storeTagline: s.tagline || '',
+          phone: s.store_phone || '',
+          email: s.store_email || '',
+          addressLine1: s.address_line1 || '',
+          addressLine2: s.address_line2 || '',
+          city: s.city || '',
+          state: s.state || '',
+          postalCode: s.postal_code || '',
+          gstTaxNumber: s.tax_number || '',
+          receiptHeaderNote: s.receipt_header_note || '',
+          receiptFooterNote: s.receipt_footer_note || 'Thank you for your purchase!',
+          returnPolicy: s.return_policy || '',
+          currencySymbol: s.currency_symbol || '$',
+          taxes: parsedTaxes,
+          upiId: s.upi_id || '',
+          upiPayeeName: s.upi_payee_name || '',
+          upiQrType: s.upi_qr_type || 'custom',
+          upiQrImageUrl: buildPublicUrl(req, s.upi_qr_image_url),
+          paperSize: s.paper_size || '80mm',
+          showTaxBreakdown: Boolean(s.show_tax_breakdown),
+          showCashierName: Boolean(s.show_cashier_name),
+          cashierName: s.cashier_name || '',
+          showCustomerInfo: Boolean(s.show_customer_info),
+          showUpiQrOnReceipt: Boolean(s.show_upi_qr_on_receipt),
+        };
+      }
+    }
+
+    const html = renderPosReceiptHtml({
+      data: {
+        orderNumber: order.order_number,
+        title: 'Tax Invoice / Receipt',
+        date: order.created_at || order.order_date,
+        registerLabel: order.register_label || 'Terminal #01',
+        cashierName: receiptConfig?.cashierName,
+        customerName: order.customer_name || 'Walk-in Customer',
+        customerPhone: order.customer_phone,
+        customerEmail: order.customer_email,
+        items: items.map((it) => ({
+          id: it.id,
+          name: it.item_name,
+          sku: it.sku,
+          barcode: it.barcode,
+          qty: Number(it.quantity),
+          price: Number(it.unit_price),
+          total: Number(it.total_amount),
+        })),
+        subtotal: Number(order.subtotal),
+        discountTotal: Number(order.discount_total || 0),
+        taxTotal: Number(order.tax_total || 0),
+        grandTotal: Number(order.grand_total),
+        paymentMode: payments[0]?.payment_mode || 'Cash',
+        paymentReference: payments[0]?.reference_number || undefined,
+      },
+      settings: receiptConfig || {},
+      paperWidth: req.query.paperWidth || receiptConfig?.paperSize || '80mm',
+    });
+
+    if (req.query.raw === '1') {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status(200).send(html);
+    }
+
+    return res.json({ success: true, html });
+  } catch (error) {
+    console.error('Error rendering order receipt HTML:', error);
+    res.status(500).json({ success: false, error: 'Failed to render receipt HTML' });
+  }
+};
+
+/**
+ * POST /api/pos/orders/receipt/preview-html
+ * Render canonical receipt HTML for unsaved/draft preview (POS Settings or Draft Sale)
+ */
+exports.previewReceiptHtml = async (req, res) => {
+  try {
+    const { data = {}, settings = {}, paperWidth } = req.body || {};
+    const html = renderPosReceiptHtml({
+      data,
+      settings: {
+        ...settings,
+        storeLogoUrl: settings.storeLogoUrl ? buildPublicUrl(req, settings.storeLogoUrl) : '',
+        upiQrImageUrl: settings.upiQrImageUrl ? buildPublicUrl(req, settings.upiQrImageUrl) : '',
+      },
+      paperWidth: paperWidth || settings.paperSize || '80mm',
+    });
+    return res.json({ success: true, html });
+  } catch (error) {
+    console.error('Error rendering preview receipt HTML:', error);
+    res.status(500).json({ success: false, error: 'Failed to render receipt preview' });
+  }
+};
+
+/**
+ * POST /api/pos/orders/:id/mark-paid
+ * Mark a pending POS order as completed/paid and record its payment
+ */
+exports.markOrderPaid = async (req, res) => {
+  const userId = req.user.id;
+  const orderId = parseInt(req.params.id, 10);
+
+  if (isNaN(orderId)) {
+    return res.status(400).json({ success: false, error: 'Invalid order ID' });
+  }
+
+  const parseResult = markOrderPaidSchema.safeParse(req.body || {});
+  if (!parseResult.success) {
+    return res.status(400).json({
+      success: false,
+      error: parseResult.error.errors[0]?.message || 'Invalid payment payload',
+    });
+  }
+
+  const validated = parseResult.data;
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+
+    const [orders] = await connection.query(
+      'SELECT * FROM pos_orders WHERE id = ? AND user_id = ? FOR UPDATE',
+      [orderId, userId]
+    );
+
+    if (orders.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ success: false, error: 'Order not found' });
+    }
+
+    const order = orders[0];
+    if (order.status !== 'pending') {
+      await connection.rollback();
+      return res.status(400).json({
+        success: false,
+        error: `Order is already ${order.status}`,
+      });
+    }
+
+    const paymentAmount =
+      validated.payment_amount !== undefined
+        ? validated.payment_amount
+        : Number(order.grand_total);
+
+    const [paymentResult] = await connection.query(
+      `INSERT INTO pos_order_payments (
+        order_id, payment_mode, amount, reference_number
+      ) VALUES (?, ?, ?, ?)`,
+      [
+        orderId,
+        validated.payment_mode || 'Cash',
+        paymentAmount,
+        validated.payment_reference || null,
+      ]
+    );
+
+    await connection.query(
+      `UPDATE pos_orders SET status = 'completed' WHERE id = ? AND user_id = ?`,
+      [orderId, userId]
+    );
+
+    await connection.commit();
+
+    return res.json({
+      success: true,
+      message: 'Order marked as paid',
+      data: {
+        ...order,
+        subtotal: Number(order.subtotal),
+        discount_total: Number(order.discount_total),
+        tax_total: Number(order.tax_total),
+        grand_total: Number(order.grand_total),
+        status: 'completed',
+        payment: {
+          id: paymentResult.insertId,
+          order_id: orderId,
+          payment_mode: validated.payment_mode || 'Cash',
+          amount: Number(paymentAmount),
+          reference_number: validated.payment_reference || null,
+        },
+      },
+    });
+  } catch (error) {
+    await connection.rollback();
+    console.error('Error marking order as paid:', error);
+    return res.status(500).json({ success: false, error: 'Failed to mark order as paid' });
+  } finally {
+    connection.release();
   }
 };

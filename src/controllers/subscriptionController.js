@@ -209,8 +209,8 @@ exports.getBillsList = async (req, res) => {
         CASE
           WHEN b.last_paid_at IS NOT NULL
            AND DATE_FORMAT(b.last_paid_at, '%Y-%m') = ? THEN 'Paid'
-          WHEN b.due_date IS NOT NULL AND b.due_date < CURDATE() THEN 'Overdue'
-          WHEN b.due_date IS NULL OR b.due_date <= DATE_ADD(CURDATE(), INTERVAL 7 DAY) THEN 'Due'
+          WHEN COALESCE(b.due_date, DATE(b.created_at)) < CURDATE() THEN 'Overdue'
+          WHEN COALESCE(b.due_date, DATE(b.created_at)) <= DATE_ADD(CURDATE(), INTERVAL 7 DAY) THEN 'Due'
           ELSE 'Scheduled'
         END AS status,
         NULL AS transaction_id,
