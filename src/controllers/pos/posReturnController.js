@@ -67,6 +67,8 @@ exports.getReturns = async (req, res) => {
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
   const offset = (page - 1) * limit;
   const search = req.query.search?.trim();
+  const startDate = req.query.start_date?.trim();
+  const endDate = req.query.end_date?.trim();
 
   try {
     let whereClause = 'WHERE r.user_id = ?';
@@ -75,6 +77,16 @@ exports.getReturns = async (req, res) => {
     if (search) {
       whereClause += ' AND (r.return_number LIKE ? OR o.order_number LIKE ? OR r.customer_name LIKE ?)';
       params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+    }
+
+    if (startDate) {
+      whereClause += ' AND DATE(r.created_at) >= ?';
+      params.push(startDate);
+    }
+
+    if (endDate) {
+      whereClause += ' AND DATE(r.created_at) <= ?';
+      params.push(endDate);
     }
 
     const [countResult] = await pool.query(
@@ -148,6 +160,8 @@ exports.getExchanges = async (req, res) => {
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
   const offset = (page - 1) * limit;
   const search = req.query.search?.trim();
+  const startDate = req.query.start_date?.trim();
+  const endDate = req.query.end_date?.trim();
 
   try {
     let whereClause = 'WHERE e.user_id = ?';
@@ -156,6 +170,16 @@ exports.getExchanges = async (req, res) => {
     if (search) {
       whereClause += ' AND (e.exchange_number LIKE ? OR o.order_number LIKE ? OR e.customer_name LIKE ?)';
       params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+    }
+
+    if (startDate) {
+      whereClause += ' AND DATE(e.created_at) >= ?';
+      params.push(startDate);
+    }
+
+    if (endDate) {
+      whereClause += ' AND DATE(e.created_at) <= ?';
+      params.push(endDate);
     }
 
     const [countResult] = await pool.query(
