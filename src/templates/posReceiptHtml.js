@@ -373,21 +373,21 @@ function renderPosReceiptHtml({ data = {}, settings = {}, paperWidth = '80mm' })
       showUpiQr
         ? `<div class="upi-box">
             <div class="upi-head">
-              <div class="upi-title"><i>UPI</i> Scan &amp; Pay</div>
+              <div class="upi-title"><i>PAY</i> Scan &amp; Pay</div>
               <div class="upi-badge">Instant Payment</div>
             </div>
             <div class="upi-body">
               <div class="upi-qr">
                 ${
                   upiQrUrl
-                    ? `<img src="${escapeHtml(upiQrUrl)}" alt="UPI QR" />`
+                    ? `<img src="${escapeHtml(upiQrUrl)}" alt="Payment QR" />`
                     : `<svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="#0f172a" stroke-width="1.6"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 19h2M19 14h2"/></svg>`
                 }
               </div>
               <div class="upi-info">
-                <div class="upi-payee">${escapeHtml(settings.upiPayeeName || settings.storeName || 'Store UPI')}</div>
+                <div class="upi-payee">${escapeHtml(settings.upiPayeeName || settings.storeName || 'Store Payment')}</div>
                 <div class="upi-id">${escapeHtml(settings.upiId)}</div>
-                <div class="upi-apps">GPay &bull; PhonePe &bull; Paytm &bull; BHIM</div>
+                <div class="upi-apps">Apple Pay &bull; Google Pay &bull; Zelle &bull; Interac</div>
               </div>
             </div>
           </div>`

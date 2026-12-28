@@ -2,6 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
+const sharp = require('sharp');
+const { PDFDocument } = require('pdf-lib');
 
 /**
  * Single Storage Boundary (§7)
@@ -147,6 +149,81 @@ const detectMimeFromMagicBytes = (filePath) => {
 };
 
 /**
+ * Losslessly optimize an uploaded PDF using object streams and keep it only if smaller.
+ * Encrypted or unreadable PDFs are left untouched.
+ */
+const optimizeUploadedPdf = async (file) => {
+  if (!file || !file.path) return;
+
+  try {
+    const originalBytes = fs.readFileSync(file.path);
+    const pdfDoc = await PDFDocument.load(originalBytes);
+    const optimizedBytes = await pdfDoc.save({
+      useObjectStreams: true,
+      addDefaultPage: false,
+    });
+
+    if (optimizedBytes.length < originalBytes.length) {
+      fs.writeFileSync(file.path, optimizedBytes);
+      file.size = optimizedBytes.length;
+    }
+  } catch (err) {
+    console.warn(`[Storage] PDF optimization skipped for ${file.filename}:`, err.message);
+  }
+};
+
+/**
+ * Optimize any supported uploaded file (images -> lossless .webp, PDFs -> object-stream compressed .pdf).
+ */
+const optimizeUploadedFile = async (file, detectedMime) => {
+  if (!file || !file.path) return;
+  if (detectedMime === 'application/pdf') {
+    await optimizeUploadedPdf(file);
+    return;
+  }
+  await optimizeUploadedImage(file, detectedMime);
+};
+
+/**
+ * Losslessly optimize an uploaded image and normalize it to a single .webp format
+ * without losing any pixel dimensions or visual quality (strips EXIF metadata after baking rotation).
+ * PDFs are left untouched.
+ */
+const optimizeUploadedImage = async (file, detectedMime) => {
+  if (!file || !file.path || detectedMime === 'application/pdf') {
+    return;
+  }
+
+  const parsed = path.parse(file.filename);
+  const targetFilename = `${parsed.name}.webp`;
+  const targetPath = path.join(path.dirname(file.path), targetFilename);
+  const tempPath = targetPath === file.path
+    ? path.join(path.dirname(file.path), `${parsed.name}.tmp.webp`)
+    : targetPath;
+
+  try {
+    const info = await sharp(file.path)
+      .rotate()
+      .webp({ lossless: true, effort: 4 })
+      .toFile(tempPath);
+
+    if (tempPath !== targetPath) {
+      fs.renameSync(tempPath, targetPath);
+    } else {
+      unlinkIfExists(file.path);
+    }
+
+    file.path = targetPath;
+    file.filename = targetFilename;
+    file.mimetype = 'image/webp';
+    file.size = info.size;
+  } catch (err) {
+    unlinkIfExists(tempPath !== file.path ? tempPath : null);
+    console.warn(`[Storage] Image optimization skipped for ${file.filename}:`, err.message);
+  }
+};
+
+/**
  * Configure Multer middleware for a specific entity type (e.g. 'receipts', 'profiles')
  * Uses per-user subdirectory: uploads/<userId>/<entityType>/
  * Performs MIME normalization, magic-byte inspection, and automatic bad-file cleanup.
@@ -216,7 +293,13 @@ const getUploadMiddleware = (entityType = 'receipts', maxMb = 5) => {
           return next(createUploadError(`Invalid or corrupted file content. Expected ${allowedLabel}.`, 400));
         }
 
-        next();
+        optimizeUploadedFile(req.file, detectedMime)
+          .then(() => next())
+          .catch((optErr) => {
+            cleanupUploadedFiles(req);
+            req.file = undefined;
+            next(optErr);
+          });
       });
     },
     fields: (fieldSpecs) => (req, res, next) => {
@@ -234,6 +317,7 @@ const getUploadMiddleware = (entityType = 'receipts', maxMb = 5) => {
         }
 
         const allFiles = Object.values(req.files).flat();
+        const detectedMimes = [];
         for (const file of allFiles) {
           const declaredMime = CANONICAL_MIME_MAP[normalizeMimeType(file.mimetype)];
           const detectedMime = detectMimeFromMagicBytes(file.path);
@@ -243,9 +327,16 @@ const getUploadMiddleware = (entityType = 'receipts', maxMb = 5) => {
             req.files = undefined;
             return next(createUploadError(`Invalid or corrupted file content. Expected ${allowedLabel}.`, 400));
           }
+          detectedMimes.push(detectedMime);
         }
 
-        next();
+        Promise.all(allFiles.map((file, idx) => optimizeUploadedFile(file, detectedMimes[idx])))
+          .then(() => next())
+          .catch((optErr) => {
+            cleanupUploadedFiles(req);
+            req.files = undefined;
+            next(optErr);
+          });
       });
     },
   };

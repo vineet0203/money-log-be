@@ -110,7 +110,7 @@ function formatSettingsResponse(req, row) {
     userId: row.user_id,
 
     // Store Branding
-    storeName: row.store_name || 'moneylog Store',
+    storeName: row.store_name || '',
     storeTagline: row.tagline || '',
     storeLogoUrl: buildPublicUrl(req, row.store_logo_url) || '',
     storeLogoInitial: row.store_logo_initial || (row.store_name ? row.store_name.charAt(0).toUpperCase() : 'M'),
@@ -180,7 +180,7 @@ exports.getSettings = async (req, res) => {
           user_id, store_name, tagline, upi_id, default_tax_rate, taxes, 
           currency_symbol, currency_code, is_tax_inclusive, paper_width,
           show_tax_breakdown, show_cashier_name, show_customer_info, show_upi_qr_on_receipt
-        ) VALUES (?, 'moneylog Store', 'Artisan Store & Roastery', 'pos@okaxis', 8.00, ?, '$', 'USD', 0, '80mm', 1, 1, 1, 1)`,
+        ) VALUES (?, '', NULL, NULL, 0.00, ?, '$', 'USD', 0, '80mm', 1, 1, 1, 0)`,
         [userId, defaultTaxesJson]
       );
 
@@ -271,7 +271,7 @@ exports.updateSettings = async (req, res) => {
         )`,
         [
           userId,
-          validated.storeName || 'moneylog Store',
+          validated.storeName || '',
           validated.storeTagline || null,
           validated.storeLogoUrl || null,
           validated.storeLogoInitial || 'M',
@@ -287,7 +287,7 @@ exports.updateSettings = async (req, res) => {
           taxesJson || JSON.stringify(DEFAULT_TAXES),
           defaultTaxRate,
           validated.isTaxInclusive ? 1 : 0,
-          validated.upiId || 'pos@okaxis',
+          validated.upiId || null,
           validated.upiPayeeName || null,
           validated.upiQrType || 'auto',
           validated.upiQrImageUrl || null,
