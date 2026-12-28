@@ -24,6 +24,8 @@ const createTransactionSchema = z.object({
     }),
     date: validDateSchema('Date'),
     category_id: positiveIntIdSchema('category_id').nullable().optional().or(z.literal('')),
+    payment_method: z.string().trim().max(100).nullable().optional(),
+    save_as_duplicate: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
     description: z.string().max(1000).nullable().optional(),
     subscription_id: positiveIntIdSchema('subscription_id').nullable().optional(),
   })
@@ -50,6 +52,8 @@ const updateTransactionSchema = z.object({
     type: z.enum(['expense', 'income']).optional(),
     date: validDateSchema('Date').optional(),
     category_id: positiveIntIdSchema('category_id').nullable().optional().or(z.literal('')),
+    payment_method: z.string().trim().max(100).nullable().optional(),
+    save_as_duplicate: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
     description: z.string().max(1000).nullable().optional(),
     remove_receipt: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
   })

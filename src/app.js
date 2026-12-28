@@ -19,6 +19,7 @@ const billingRoutes = require('./routes/billingRoutes');
 const billingController = require('./controllers/billingController');
 const devRoutes = require('./routes/devRoutes');
 const inquiryRoutes = require('./routes/inquiryRoutes');
+const receiptRoutes = require('./routes/receiptRoutes');
 const morgan = require('morgan');
 
 const app = express();
@@ -93,6 +94,7 @@ app.use('/api/webhook', webhookRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/dev', devRoutes);
 app.use('/api/inquiries', inquiryRoutes);
+app.use('/api/receipts', receiptRoutes);
 
 // Public receipt share links (must be outside /api/pos, which requires auth)
 const publicReceiptRoutes = require('./routes/publicReceiptRoutes');

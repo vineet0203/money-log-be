@@ -1,6 +1,175 @@
+const fs = require('fs');
+const crypto = require('crypto');
 const { pool } = require('../config/db');
 const { deleteFile, cleanupUploadedFiles, getRelativeKey, buildPublicUrl } = require('../services/storageService');
 const recurringService = require('../services/recurringService');
+
+function computeFileHash(filePath) {
+  try {
+    const buf = fs.readFileSync(filePath);
+    return crypto.createHash('sha256').update(buf).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+let hasCheckedReceiptHashColumn = false;
+async function ensureTransactionReceiptHashColumn() {
+  if (hasCheckedReceiptHashColumn) return;
+  try {
+    const [cols] = await pool.query(
+      "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'transactions' AND COLUMN_NAME = 'receipt_hash'"
+    );
+    if (cols.length === 0) {
+      await pool.query(
+        'ALTER TABLE transactions ADD COLUMN receipt_hash CHAR(64) DEFAULT NULL AFTER receipt_url'
+      );
+    }
+    hasCheckedReceiptHashColumn = true;
+  } catch (err) {
+    console.warn('Could not check or add receipt_hash column on transactions:', err.message);
+  }
+}
+
+const US_CANADA_PAYMENT_METHODS = [
+  'Credit Card',
+  'Debit Card',
+  'Cash',
+  'Interac e-Transfer',
+  'Apple Pay',
+  'Google Pay',
+  'PayPal',
+  'Venmo',
+  'Zelle',
+  'ACH / Bank Transfer',
+  'EFT (Electronic Funds Transfer)',
+  'Pre-Authorized Debit',
+  'Check / Cheque',
+  'Wire Transfer',
+  'Gift Card / Store Credit',
+  'Buy Now, Pay Later (Affirm / Klarna)',
+  'Online Card Payment',
+];
+
+exports.getPaymentMethods = async (_req, res) => {
+  return res.json({
+    success: true,
+    data: US_CANADA_PAYMENT_METHODS,
+  });
+};
+
+async function findDuplicateByReceiptHash(executor, userId, fileHash, excludeTransactionId = null) {
+  if (!fileHash) return null;
+
+  const txParams = [userId, fileHash];
+  let txSql = 'SELECT id, title, amount, date, type FROM transactions WHERE user_id = ? AND receipt_hash = ?';
+  if (excludeTransactionId) {
+    txSql += ' AND id != ?';
+    txParams.push(excludeTransactionId);
+  }
+  txSql += ' LIMIT 1';
+
+  const [txRows] = await executor.query(txSql, txParams);
+  if (txRows.length > 0) {
+    const t = txRows[0];
+    return {
+      id: t.id,
+      title: t.title,
+      amount: Number(t.amount || 0),
+      date: t.date instanceof Date ? t.date.toISOString().slice(0, 10) : String(t.date || '').slice(0, 10),
+      type: t.type,
+    };
+  }
+
+  const [rcptTable] = await executor.query(
+    "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'receipts'"
+  );
+  if (rcptTable.length > 0) {
+    const rcptParams = [userId, fileHash];
+    let rcptSql =
+      "SELECT transaction_id, merchant_name, amount, folder_date, type FROM receipts WHERE user_id = ? AND file_hash = ? AND status IN ('processed', 'duplicate_flagged')";
+    if (excludeTransactionId) {
+      rcptSql += ' AND (transaction_id IS NULL OR transaction_id != ?)';
+      rcptParams.push(excludeTransactionId);
+    }
+    rcptSql += ' LIMIT 1';
+
+    const [rcptRows] = await executor.query(rcptSql, rcptParams);
+    if (rcptRows.length > 0) {
+      const r = rcptRows[0];
+      return {
+        id: r.transaction_id || null,
+        title: r.merchant_name || 'Receipt',
+        amount: Number(r.amount || 0),
+        date:
+          r.folder_date instanceof Date
+            ? r.folder_date.toISOString().slice(0, 10)
+            : String(r.folder_date || '').slice(0, 10),
+        type: r.type,
+      };
+    }
+  }
+
+  return null;
+}
+
+exports.checkReceiptHash = async (req, res) => {
+  try {
+    await ensureTransactionReceiptHashColumn();
+    const excludeId = req.body?.exclude_transaction_id
+      ? parseInt(req.body.exclude_transaction_id, 10)
+      : null;
+
+    let receiptHash = '';
+    if (req.file?.path) {
+      receiptHash = computeFileHash(req.file.path) || '';
+    } else {
+      receiptHash = String(req.body?.receipt_hash || '').trim().toLowerCase();
+    }
+
+    if (!receiptHash || !/^[a-f0-9]{64}$/.test(receiptHash)) {
+      return res.status(400).json({ error: 'Valid receipt file or SHA-256 receipt_hash is required' });
+    }
+
+    const match = await findDuplicateByReceiptHash(
+      pool,
+      req.user.id,
+      receiptHash,
+      Number.isFinite(excludeId) ? excludeId : null
+    );
+
+    return res.json({
+      success: true,
+      isDuplicate: Boolean(match),
+      matchedTransaction: match,
+    });
+  } catch (error) {
+    console.error('Error checking receipt hash:', error);
+    return res.status(500).json({ error: 'Failed to check receipt duplicate' });
+  } finally {
+    if (req.file) {
+      cleanupUploadedFiles(req);
+    }
+  }
+};
+
+let hasCheckedPaymentMethodColumn = false;
+async function ensureTransactionPaymentMethodColumn() {
+  if (hasCheckedPaymentMethodColumn) return;
+  try {
+    const [cols] = await pool.query(
+      "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'transactions' AND COLUMN_NAME = 'payment_method'"
+    );
+    if (cols.length === 0) {
+      await pool.query(
+        'ALTER TABLE transactions ADD COLUMN payment_method VARCHAR(100) DEFAULT NULL AFTER icon_bg_color'
+      );
+    }
+    hasCheckedPaymentMethodColumn = true;
+  } catch (err) {
+    console.warn('Could not check or add payment_method column on transactions:', err.message);
+  }
+}
 
 /**
  * Calculate next billing date with month-clamping
@@ -341,13 +510,17 @@ exports.getTransactions = async (req, res) => {
 };
 
 exports.createTransaction = async (req, res) => {
-  const { title, amount, type, date, category_id, description, subscription_id, occurrence_id } = req.body;
+  const { title, amount, type, date, category_id, payment_method, save_as_duplicate, description, subscription_id, occurrence_id } = req.body;
   const receipt_url = req.file ? getRelativeKey(req, req.file, 'receipts') : null;
+  const receipt_hash = req.file?.path ? computeFileHash(req.file.path) : null;
 
   if (!title || !amount || !type || !date) {
     cleanupUploadedFiles(req);
     return res.status(400).json({ error: 'Title, amount, type, and date are required' });
   }
+
+  await ensureTransactionPaymentMethodColumn();
+  await ensureTransactionReceiptHashColumn();
 
   const connection = await pool.getConnection();
   let committed = false;
@@ -431,15 +604,67 @@ exports.createTransaction = async (req, res) => {
       verifiedCategoryId = parsedCatId;
     }
 
+    // Check if an identical receipt file hash already exists for this user (hash-only check)
+    const matchedDuplicate = receipt_hash
+      ? await findDuplicateByReceiptHash(connection, req.user.id, receipt_hash)
+      : null;
+    const explicitlyNormal = save_as_duplicate === 'false' || save_as_duplicate === false;
+    const shouldFlagDuplicate = Boolean(matchedDuplicate) && !explicitlyNormal;
+    const duplicateOfTransactionId = shouldFlagDuplicate ? matchedDuplicate.id : null;
+
     // Insert Transaction
     const [result] = await connection.query(
       `INSERT INTO transactions 
-      (user_id, title, amount, type, date, category_id, description, receipt_url, subscription_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [req.user.id, title, amount, type, date, verifiedCategoryId, description || null, receipt_url, subscription_id || null]
+      (user_id, title, amount, type, date, category_id, payment_method, description, receipt_url, receipt_hash, subscription_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        req.user.id,
+        title,
+        amount,
+        type,
+        date,
+        verifiedCategoryId,
+        payment_method ? String(payment_method).trim() : null,
+        description || null,
+        receipt_url,
+        receipt_hash,
+        subscription_id || null,
+      ]
     );
 
     const transactionId = result.insertId;
+
+    // Keep manual receipt uploads in sync with the `receipts` table (same flow as AI)
+    if (receipt_url) {
+      const [rcptTbl] = await connection.query(
+        "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'receipts'"
+      );
+      if (rcptTbl.length > 0) {
+        await connection.query(
+          `INSERT INTO receipts (
+            user_id, transaction_id, folder_date, file_url, file_name, file_hash,
+            merchant_name, amount, receipt_date, type, category_id, payment_method,
+            status, duplicate_of_transaction_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            req.user.id,
+            transactionId,
+            date,
+            receipt_url,
+            req.file?.originalname || req.file?.filename || 'receipt',
+            receipt_hash,
+            title,
+            amount,
+            date,
+            type,
+            verifiedCategoryId,
+            payment_method ? String(payment_method).trim() : null,
+            shouldFlagDuplicate ? 'duplicate_flagged' : 'processed',
+            duplicateOfTransactionId,
+          ]
+        );
+      }
+    }
 
     if (subToUpdate) {
       if (targetOcc) {
@@ -519,6 +744,10 @@ exports.createTransaction = async (req, res) => {
       id: transactionId,
       message: 'Transaction created successfully',
       receipt_url: formattedTx?.receipt_url,
+      duplicateWarning: shouldFlagDuplicate
+        ? `An identical receipt file already exists${matchedDuplicate?.title ? ` ("${matchedDuplicate.title}")` : ''}.`
+        : null,
+      duplicateOfTransactionId,
       data: formattedTx
     });
   } catch (error) {
@@ -569,6 +798,8 @@ exports.updateTransaction = async (req, res) => {
     type, 
     date, 
     category_id, 
+    payment_method,
+    save_as_duplicate,
     description, 
     icon_name, 
     icon_bg_color,
@@ -578,6 +809,9 @@ exports.updateTransaction = async (req, res) => {
   const connection = await pool.getConnection();
   let oldReceiptToDelete = null;
   let committed = false;
+
+  await ensureTransactionPaymentMethodColumn();
+  await ensureTransactionReceiptHashColumn();
 
   try {
     await connection.beginTransaction();
@@ -627,13 +861,16 @@ exports.updateTransaction = async (req, res) => {
 
     // 4. Receipt lifecycle
     let newReceiptUrl = tx.receipt_url;
+    let newReceiptHash = tx.receipt_hash || null;
     if (req.file) {
       newReceiptUrl = getRelativeKey(req, req.file, 'receipts');
+      newReceiptHash = req.file.path ? computeFileHash(req.file.path) : null;
       if (tx.receipt_url) {
         oldReceiptToDelete = tx.receipt_url;
       }
     } else if (remove_receipt === 'true' || remove_receipt === true) {
       newReceiptUrl = null;
+      newReceiptHash = null;
       if (tx.receipt_url) {
         oldReceiptToDelete = tx.receipt_url;
       }
@@ -646,6 +883,10 @@ exports.updateTransaction = async (req, res) => {
     const updatedType = tx.subscription_id != null ? tx.type : (type !== undefined ? type : tx.type);
     const updatedDate = tx.subscription_id != null ? tx.date : (date !== undefined ? date : tx.date);
     const updatedCategoryId = category_id !== undefined ? (category_id === '' || category_id === null ? null : category_id) : tx.category_id;
+    const updatedPaymentMethod =
+      payment_method !== undefined
+        ? (payment_method ? String(payment_method).trim() : null)
+        : (tx.payment_method || null);
     const updatedDescription = description !== undefined ? description : tx.description;
     const updatedIconName = icon_name !== undefined ? icon_name : tx.icon_name;
     const updatedIconBg = icon_bg_color !== undefined ? icon_bg_color : tx.icon_bg_color;
@@ -658,10 +899,12 @@ exports.updateTransaction = async (req, res) => {
         type = ?,
         date = ?,
         category_id = ?,
+        payment_method = ?,
         description = ?,
         icon_name = ?,
         icon_bg_color = ?,
         receipt_url = ?,
+        receipt_hash = ?,
         updated_at = NOW()
        WHERE id = ? AND user_id = ?`,
       [
@@ -671,10 +914,12 @@ exports.updateTransaction = async (req, res) => {
         updatedType,
         updatedDate,
         updatedCategoryId,
+        updatedPaymentMethod,
         updatedDescription,
         updatedIconName,
         updatedIconBg,
         newReceiptUrl,
+        newReceiptHash,
         transactionId,
         userId
       ]
@@ -695,6 +940,81 @@ exports.updateTransaction = async (req, res) => {
     // Delete old receipt file from disk after commit succeeds
     if (oldReceiptToDelete) {
       deleteFile(oldReceiptToDelete);
+    }
+
+    // Sync receipt record in `receipts` table (same flow as AI)
+    const [rcptTblUpd] = await pool.query(
+      "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'receipts'"
+    );
+    if (rcptTblUpd.length > 0) {
+      if (newReceiptUrl) {
+        const matchedDup = req.file
+          ? await findDuplicateByReceiptHash(pool, userId, newReceiptHash, Number(transactionId))
+          : null;
+        const expNormal = save_as_duplicate === 'false' || save_as_duplicate === false;
+        const flagDup = Boolean(matchedDup) && !expNormal;
+        const [existingRcpt] = await pool.query(
+          'SELECT id FROM receipts WHERE transaction_id = ? AND user_id = ? LIMIT 1',
+          [transactionId, userId]
+        );
+        if (existingRcpt.length > 0) {
+          await pool.query(
+            `UPDATE receipts SET
+              folder_date = ?, file_url = ?, file_name = ?, file_hash = ?,
+              merchant_name = ?, amount = ?, receipt_date = ?, type = ?,
+              category_id = ?, payment_method = ?,
+              status = IF(?, 'duplicate_flagged', status),
+              duplicate_of_transaction_id = IF(?, ?, duplicate_of_transaction_id)
+             WHERE id = ? AND user_id = ?`,
+            [
+              updatedDate,
+              newReceiptUrl,
+              req.file?.originalname || req.file?.filename || 'receipt',
+              newReceiptHash,
+              updatedTitle,
+              updatedAmount,
+              updatedDate,
+              updatedType,
+              updatedCategoryId,
+              updatedPaymentMethod,
+              req.file && flagDup ? 1 : 0,
+              req.file && flagDup ? 1 : 0,
+              matchedDup?.id || null,
+              existingRcpt[0].id,
+              userId,
+            ]
+          );
+        } else {
+          await pool.query(
+            `INSERT INTO receipts (
+              user_id, transaction_id, folder_date, file_url, file_name, file_hash,
+              merchant_name, amount, receipt_date, type, category_id, payment_method,
+              status, duplicate_of_transaction_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              userId,
+              transactionId,
+              updatedDate,
+              newReceiptUrl,
+              req.file?.originalname || req.file?.filename || 'receipt',
+              newReceiptHash,
+              updatedTitle,
+              updatedAmount,
+              updatedDate,
+              updatedType,
+              updatedCategoryId,
+              updatedPaymentMethod,
+              flagDup ? 'duplicate_flagged' : 'processed',
+              flagDup ? matchedDup?.id || null : null,
+            ]
+          );
+        }
+      } else if (remove_receipt === 'true' || remove_receipt === true) {
+        await pool.query('DELETE FROM receipts WHERE transaction_id = ? AND user_id = ?', [
+          transactionId,
+          userId,
+        ]);
+      }
     }
 
     const responseTx = formatTransactionRow(req, updatedRows[0]);
@@ -723,6 +1043,9 @@ exports.deleteTransaction = async (req, res) => {
   const userId = req.user.id;
 
   const connection = await pool.getConnection();
+  await ensureTransactionPaymentMethodColumn();
+  await ensureTransactionReceiptHashColumn();
+
   try {
     await connection.beginTransaction();
 

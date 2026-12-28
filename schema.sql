@@ -184,8 +184,10 @@ CREATE TABLE `transactions` (
   `date` DATE NOT NULL,
   `icon_name` VARCHAR(100) DEFAULT NULL,
   `icon_bg_color` VARCHAR(100) DEFAULT NULL,
+  `payment_method` VARCHAR(100) DEFAULT NULL,
   `description` TEXT DEFAULT NULL,
   `receipt_url` VARCHAR(255) DEFAULT NULL,
+  `receipt_hash` CHAR(64) DEFAULT NULL,
   `created_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
@@ -894,6 +896,36 @@ CREATE TABLE `inquiries` (
   KEY `idx_inquiries_type` (`type`),
   KEY `idx_inquiries_email` (`email`),
   KEY `idx_inquiries_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+DROP TABLE IF EXISTS `receipts`;
+CREATE TABLE `receipts` (
+  `id` INT NOT NULL AUTO_INCREMENT,
+  `user_id` INT NOT NULL,
+  `transaction_id` INT DEFAULT NULL,
+  `folder_date` DATE NOT NULL,
+  `file_url` VARCHAR(255) NOT NULL,
+  `file_name` VARCHAR(255) DEFAULT NULL,
+  `file_hash` CHAR(64) DEFAULT NULL,
+  `merchant_name` VARCHAR(255) NOT NULL DEFAULT 'Receipt',
+  `amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `receipt_date` DATE DEFAULT NULL,
+  `type` ENUM('expense','income') NOT NULL DEFAULT 'expense',
+  `category_id` INT DEFAULT NULL,
+  `payment_method` VARCHAR(100) DEFAULT NULL,
+  `tax_amount` DECIMAL(10,2) DEFAULT NULL,
+  `ai_raw_json` JSON DEFAULT NULL,
+  `status` ENUM('pending_review','processed','duplicate_flagged','failed') NOT NULL DEFAULT 'processed',
+  `duplicate_of_transaction_id` INT DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_receipts_user_folder` (`user_id`, `folder_date`),
+  KEY `idx_receipts_user_hash` (`user_id`, `file_hash`),
+  KEY `idx_receipts_transaction` (`transaction_id`),
+  CONSTRAINT `fk_receipts_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_receipts_tx` FOREIGN KEY (`transaction_id`) REFERENCES `transactions` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_receipts_cat` FOREIGN KEY (`category_id`) REFERENCES `categories` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;

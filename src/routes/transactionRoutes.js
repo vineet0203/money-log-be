@@ -20,6 +20,8 @@ const upload = getUploadMiddleware('receipts', 5);
 
 router.use(verifyToken);
 
+router.get('/payment-methods', transactionController.getPaymentMethods);
+router.post('/check-receipt-hash', upload.single('receipt'), transactionController.checkReceiptHash);
 router.get('/stats', validate(getTransactionStatsQuerySchema), transactionController.getStats);
 router.get('/', validate(listTransactionsQuerySchema), transactionController.getTransactions);
 router.post('/', upload.single('receipt'), validate(createTransactionSchema), transactionController.createTransaction);
