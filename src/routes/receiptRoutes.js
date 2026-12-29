@@ -9,6 +9,8 @@ const upload = getUploadMiddleware('receipts', 5);
 router.use(verifyToken);
 
 router.get('/overview', receiptController.getReceiptsOverview);
+router.get('/folders', receiptController.getReceiptFolders);
+router.get('/folders/:date', receiptController.getFolderReceipts);
 router.post('/scan', upload.single('receipt'), receiptController.scanReceipt);
 router.post('/:id/confirm', receiptController.confirmReceipt);
 router.delete('/folders/:date', receiptController.deleteFolder);

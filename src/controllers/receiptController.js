@@ -465,67 +465,205 @@ exports.confirmReceipt = async (req, res) => {
 
 /**
  * GET /api/receipts/overview
- * Returns monthly stats, latest 5 processed receipts, and date-wise folders.
+ * Lightweight overview: SQL-aggregated stats, latest 5 receipts, and duplicate-flagged items.
  */
 exports.getReceiptsOverview = async (req, res) => {
   const userId = req.user.id;
   try {
     await ensureReceiptsTableAndBackfill(userId);
 
-    const [rows] = await pool.query(
+    const nowMonthStart = `${new Date().toISOString().slice(0, 7)}-01`;
+
+    const [[statsRow]] = await pool.query(
+      `SELECT
+         COALESCE(SUM(CASE WHEN type = 'expense' AND folder_date >= ? THEN amount ELSE 0 END), 0) AS monthlyTotal,
+         COUNT(*) AS totalCount,
+         COUNT(DISTINCT folder_date) AS folderCount,
+         COALESCE(SUM(CASE WHEN status = 'duplicate_flagged' OR duplicate_of_transaction_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS duplicateCount
+       FROM receipts
+       WHERE user_id = ? AND status IN ('processed', 'duplicate_flagged')`,
+      [nowMonthStart, userId]
+    );
+
+    const [recentRows] = await pool.query(
       `SELECT r.*, c.name AS category_name, c.color AS category_color
        FROM receipts r
        LEFT JOIN categories c ON r.category_id = c.id
        WHERE r.user_id = ? AND r.status IN ('processed', 'duplicate_flagged')
-       ORDER BY r.folder_date DESC, r.created_at DESC`,
+       ORDER BY r.folder_date DESC, r.created_at DESC
+       LIMIT 5`,
       [userId]
     );
 
-    const formatted = rows.map((row) => formatReceiptRow(req, row));
-
-    const nowMonth = new Date().toISOString().slice(0, 7);
-    const monthlyTotal = formatted.reduce((sum, r) => {
-      if (r.type === 'expense' && r.folderDate.startsWith(nowMonth)) {
-        return sum + r.amount;
-      }
-      return sum;
-    }, 0);
-
-    const folderMap = new Map();
-    for (const item of formatted) {
-      if (!folderMap.has(item.folderDate)) {
-        folderMap.set(item.folderDate, {
-          date: item.folderDate,
-          count: 0,
-          total: 0,
-          items: [],
-        });
-      }
-      const f = folderMap.get(item.folderDate);
-      f.count += 1;
-      f.total += item.amount;
-      f.items.push(item);
-    }
-
-    const folders = Array.from(folderMap.values()).sort((a, b) => b.date.localeCompare(a.date));
-    const duplicates = formatted.filter(
-      (r) => r.status === 'duplicate_flagged' || Boolean(r.duplicateOfTransactionId)
+    const [duplicateRows] = await pool.query(
+      `SELECT r.*, c.name AS category_name, c.color AS category_color
+       FROM receipts r
+       LEFT JOIN categories c ON r.category_id = c.id
+       WHERE r.user_id = ?
+         AND (r.status = 'duplicate_flagged' OR r.duplicate_of_transaction_id IS NOT NULL)
+         AND r.status IN ('processed', 'duplicate_flagged')
+       ORDER BY r.folder_date DESC, r.created_at DESC
+       LIMIT 20`,
+      [userId]
     );
 
     res.status(200).json({
       stats: {
-        monthlyTotal: Number(monthlyTotal.toFixed(2)),
-        totalCount: formatted.length,
-        folderCount: folders.length,
-        duplicateCount: duplicates.length,
+        monthlyTotal: Number(Number(statsRow?.monthlyTotal || 0).toFixed(2)),
+        totalCount: Number(statsRow?.totalCount || 0),
+        folderCount: Number(statsRow?.folderCount || 0),
+        duplicateCount: Number(statsRow?.duplicateCount || 0),
       },
-      recent: formatted.slice(0, 5),
-      duplicates,
-      folders,
+      recent: recentRows.map((row) => formatReceiptRow(req, row)),
+      duplicates: duplicateRows.map((row) => formatReceiptRow(req, row)),
     });
   } catch (error) {
     console.error('[Receipts] getReceiptsOverview error:', error);
     res.status(500).json({ error: 'Failed to load receipts.' });
+  }
+};
+
+/**
+ * GET /api/receipts/folders?page=1&limit=24&search=&datePreset=all|today|7d|30d|custom&date=YYYY-MM-DD
+ * Returns paginated date-wise receipt folders.
+ */
+exports.getReceiptFolders = async (req, res) => {
+  const userId = req.user.id;
+  try {
+    await ensureReceiptsTableAndBackfill(userId);
+
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 24));
+    const offset = (page - 1) * limit;
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const datePreset = String(req.query.datePreset || 'all');
+    const customDate = String(req.query.date || '').trim();
+
+    let whereSql = `WHERE user_id = ? AND status IN ('processed', 'duplicate_flagged')`;
+    const params = [userId];
+
+    if (datePreset === 'today') {
+      whereSql += ' AND folder_date = CURDATE()';
+    } else if (datePreset === '7d') {
+      whereSql += ' AND folder_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)';
+    } else if (datePreset === '30d') {
+      whereSql += ' AND folder_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)';
+    } else if (datePreset === 'custom' && /^\d{4}-\d{2}-\d{2}$/.test(customDate)) {
+      whereSql += ' AND folder_date = ?';
+      params.push(customDate);
+    }
+
+    if (search) {
+      whereSql += ' AND (LOWER(merchant_name) LIKE ? OR LOWER(file_name) LIKE ?)';
+      const like = `%${search}%`;
+      params.push(like, like);
+    }
+
+    const [[countRow]] = await pool.query(
+      `SELECT COUNT(DISTINCT folder_date) AS totalItems FROM receipts ${whereSql}`,
+      params
+    );
+    const totalItems = Number(countRow?.totalItems || 0);
+    const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+
+    const [folderRows] = await pool.query(
+      `SELECT
+         folder_date AS date,
+         COUNT(*) AS count,
+         COALESCE(SUM(amount), 0) AS total
+       FROM receipts
+       ${whereSql}
+       GROUP BY folder_date
+       ORDER BY folder_date DESC
+       LIMIT ? OFFSET ?`,
+      [...params, limit, offset]
+    );
+
+    const data = folderRows.map((f) => ({
+      date:
+        f.date instanceof Date
+          ? f.date.toISOString().slice(0, 10)
+          : String(f.date || '').slice(0, 10),
+      count: Number(f.count || 0),
+      total: Number(Number(f.total || 0).toFixed(2)),
+    }));
+
+    res.status(200).json({
+      data,
+      pagination: {
+        currentPage: page,
+        totalPages,
+        totalItems,
+        itemsPerPage: limit,
+        hasNextPage: page < totalPages,
+      },
+    });
+  } catch (error) {
+    console.error('[Receipts] getReceiptFolders error:', error);
+    res.status(500).json({ error: 'Failed to load receipt folders.' });
+  }
+};
+
+/**
+ * GET /api/receipts/folders/:date?page=1&limit=20&search=
+ * Returns paginated receipts inside a specific YYYY-MM-DD date folder.
+ */
+exports.getFolderReceipts = async (req, res) => {
+  const userId = req.user.id;
+  const folderDate = String(req.params.date || '').trim();
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(folderDate)) {
+    return res.status(400).json({ error: 'Invalid folder date format (expected YYYY-MM-DD).' });
+  }
+
+  try {
+    await ensureReceiptsTableAndBackfill(userId);
+
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+    const offset = (page - 1) * limit;
+    const search = String(req.query.search || '').trim().toLowerCase();
+
+    let whereSql = `WHERE r.user_id = ? AND r.folder_date = ? AND r.status IN ('processed', 'duplicate_flagged')`;
+    const params = [userId, folderDate];
+
+    if (search) {
+      whereSql += ' AND (LOWER(r.merchant_name) LIKE ? OR LOWER(r.file_name) LIKE ?)';
+      const like = `%${search}%`;
+      params.push(like, like);
+    }
+
+    const [[countRow]] = await pool.query(
+      `SELECT COUNT(*) AS totalItems FROM receipts r ${whereSql}`,
+      params
+    );
+    const totalItems = Number(countRow?.totalItems || 0);
+    const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+
+    const [rows] = await pool.query(
+      `SELECT r.*, c.name AS category_name, c.color AS category_color
+       FROM receipts r
+       LEFT JOIN categories c ON r.category_id = c.id
+       ${whereSql}
+       ORDER BY r.created_at DESC, r.id DESC
+       LIMIT ? OFFSET ?`,
+      [...params, limit, offset]
+    );
+
+    res.status(200).json({
+      date: folderDate,
+      data: rows.map((row) => formatReceiptRow(req, row)),
+      pagination: {
+        currentPage: page,
+        totalPages,
+        totalItems,
+        itemsPerPage: limit,
+        hasNextPage: page < totalPages,
+      },
+    });
+  } catch (error) {
+    console.error('[Receipts] getFolderReceipts error:', error);
+    res.status(500).json({ error: 'Failed to load folder receipts.' });
   }
 };
 
