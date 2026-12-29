@@ -142,6 +142,64 @@ exports.scanReceipt = async (req, res) => {
     const relativeUrl = getRelativeKey(req, req.file, 'receipts');
     const fileHash = computeFileHash(req.file.path);
 
+    // Tier 1: Exact file hash match in saved receipts or manually uploaded transactions (before AI call)
+    const matchedTransactionsMap = new Map();
+    const addMatchedTx = (tx) => {
+      if (!tx || !tx.id || matchedTransactionsMap.has(tx.id)) return;
+      matchedTransactionsMap.set(tx.id, {
+        id: tx.id,
+        title: tx.title,
+        amount: Number(tx.amount || 0),
+        date:
+          tx.date instanceof Date
+            ? tx.date.toISOString().slice(0, 10)
+            : String(tx.date || '').slice(0, 10),
+        type: tx.type || 'expense',
+      });
+    };
+
+    if (fileHash) {
+      const [hashMatches] = await pool.query(
+        `SELECT r.id, r.transaction_id, r.merchant_name, r.amount, r.folder_date
+         FROM receipts r
+         WHERE r.user_id = ? AND r.file_hash = ? AND r.status IN ('processed', 'duplicate_flagged')
+         ORDER BY r.id DESC
+         LIMIT 5`,
+        [userId, fileHash]
+      );
+
+      const txIdsFromReceipts = hashMatches.map((h) => h.transaction_id).filter(Boolean);
+      if (txIdsFromReceipts.length > 0) {
+        const [txRows] = await pool.query(
+          'SELECT id, title, amount, date, type FROM transactions WHERE id IN (?) AND user_id = ?',
+          [txIdsFromReceipts, userId]
+        );
+        txRows.forEach(addMatchedTx);
+      }
+
+      const [txHashCols] = await pool.query(
+        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'transactions' AND COLUMN_NAME = 'receipt_hash'"
+      );
+      if (txHashCols.length > 0) {
+        const [txHashMatches] = await pool.query(
+          'SELECT id, title, amount, date, type FROM transactions WHERE user_id = ? AND receipt_hash = ? ORDER BY id DESC LIMIT 5',
+          [userId, fileHash]
+        );
+        txHashMatches.forEach(addMatchedTx);
+      }
+
+      if (hashMatches.length > 0 || matchedTransactionsMap.size > 0) {
+        const matchedTransactions = Array.from(matchedTransactionsMap.values());
+        deleteFile(relativeUrl);
+        return res.status(409).json({
+          error: 'This is a duplicate receipt and is already stored.',
+          isDuplicate: true,
+          matchedTransaction: matchedTransactions[0] || null,
+          matchedTransactions,
+        });
+      }
+    }
+
     const [categories] = await pool.query(
       'SELECT id, name, type, color, icon_name FROM categories WHERE user_id = ? ORDER BY name ASC',
       [userId]
@@ -153,58 +211,8 @@ exports.scanReceipt = async (req, res) => {
       categories,
     });
 
-    // 2-tier duplicate detection
-    let isDuplicate = false;
-    let duplicateReason = null;
-    let matchedTransaction = null;
-
-    // Tier 1: Exact file hash match in saved receipts or manually uploaded transactions
-    const [hashMatches] = await pool.query(
-      `SELECT r.id, r.transaction_id, r.merchant_name, r.amount, r.folder_date
-       FROM receipts r
-       WHERE r.user_id = ? AND r.file_hash = ? AND r.status IN ('processed', 'duplicate_flagged')
-       LIMIT 1`,
-      [userId, fileHash]
-    );
-
-    if (hashMatches.length > 0) {
-      isDuplicate = true;
-      duplicateReason = 'This exact receipt file has already been uploaded and saved.';
-      if (hashMatches[0].transaction_id) {
-        const [txRows] = await pool.query(
-          'SELECT id, title, amount, date, type FROM transactions WHERE id = ? AND user_id = ? LIMIT 1',
-          [hashMatches[0].transaction_id, userId]
-        );
-        matchedTransaction = txRows[0] || null;
-      }
-    }
-
-    if (!isDuplicate && fileHash) {
-      const [txHashCols] = await pool.query(
-        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'transactions' AND COLUMN_NAME = 'receipt_hash'"
-      );
-      if (txHashCols.length > 0) {
-        const [txHashMatches] = await pool.query(
-          'SELECT id, title, amount, date, type FROM transactions WHERE user_id = ? AND receipt_hash = ? LIMIT 1',
-          [userId, fileHash]
-        );
-        if (txHashMatches.length > 0) {
-          isDuplicate = true;
-          duplicateReason = `This exact receipt file was already uploaded manually ("${txHashMatches[0].title}").`;
-          matchedTransaction = {
-            ...txHashMatches[0],
-            amount: Number(txHashMatches[0].amount),
-            date:
-              txHashMatches[0].date instanceof Date
-                ? txHashMatches[0].date.toISOString().slice(0, 10)
-                : String(txHashMatches[0].date).slice(0, 10),
-          };
-        }
-      }
-    }
-
     // Tier 2: Matching transaction (same amount +-0.01, date +-2 days, and similar merchant/title)
-    if (!isDuplicate && extracted.amount > 0) {
+    if (extracted.amount > 0) {
       const [txCandidates] = await pool.query(
         `SELECT id, title, amount, date, type, receipt_url
          FROM transactions
@@ -218,7 +226,7 @@ exports.scanReceipt = async (req, res) => {
       );
 
       const normMerchant = extracted.merchantName.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const matched = txCandidates.find((tx) => {
+      const matchedList = txCandidates.filter((tx) => {
         const normTitle = String(tx.title || '').toLowerCase().replace(/[^a-z0-9]/g, '');
         if (!normMerchant || !normTitle) return false;
         return (
@@ -228,19 +236,24 @@ exports.scanReceipt = async (req, res) => {
         );
       });
 
-      if (matched) {
-        isDuplicate = true;
-        duplicateReason = `A similar transaction ("${matched.title}" for $${Number(matched.amount).toFixed(2)}) already exists around this date.`;
-        matchedTransaction = {
-          ...matched,
-          amount: Number(matched.amount),
-          date:
-            matched.date instanceof Date
-              ? matched.date.toISOString().slice(0, 10)
-              : String(matched.date).slice(0, 10),
-        };
+      if (matchedList.length > 0) {
+        matchedList.forEach(addMatchedTx);
+        const matchedTransactions = Array.from(matchedTransactionsMap.values());
+        const first = matchedTransactions[0];
+        deleteFile(relativeUrl);
+        return res.status(409).json({
+          error: `Duplicate receipt: a similar transaction ("${first.title}" for $${Number(first.amount).toFixed(2)}) already exists around this date.`,
+          isDuplicate: true,
+          matchedTransaction: first || null,
+          matchedTransactions,
+        });
       }
     }
+
+    const matchedTransaction = null;
+
+    const isDuplicate = false;
+    const duplicateReason = null;
 
     const aiPayload = {
       lineItems: extracted.lineItems,
@@ -361,6 +374,10 @@ exports.confirmReceipt = async (req, res) => {
       return res.status(404).json({ error: 'Receipt not found.' });
     }
     const receipt = receiptRows[0];
+    if (receipt.duplicate_of_transaction_id || receipt.status === 'duplicate_flagged') {
+      await conn.rollback();
+      return res.status(409).json({ error: 'Duplicate receipts cannot be saved.' });
+    }
 
     const txType = type === 'income' ? 'income' : 'expense';
     const txAmount = Number(amount);

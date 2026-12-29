@@ -608,9 +608,16 @@ exports.createTransaction = async (req, res) => {
     const matchedDuplicate = receipt_hash
       ? await findDuplicateByReceiptHash(connection, req.user.id, receipt_hash)
       : null;
-    const explicitlyNormal = save_as_duplicate === 'false' || save_as_duplicate === false;
-    const shouldFlagDuplicate = Boolean(matchedDuplicate) && !explicitlyNormal;
-    const duplicateOfTransactionId = shouldFlagDuplicate ? matchedDuplicate.id : null;
+    if (matchedDuplicate) {
+      await connection.rollback();
+      cleanupUploadedFiles(req);
+      return res.status(409).json({
+        error: `Duplicate receipt: this exact receipt file was already uploaded ("${matchedDuplicate.title}").`,
+        isDuplicate: true,
+        matchedTransaction: matchedDuplicate,
+      });
+    }
+    const duplicateOfTransactionId = null;
 
     // Insert Transaction
     const [result] = await connection.query(
@@ -865,6 +872,23 @@ exports.updateTransaction = async (req, res) => {
     if (req.file) {
       newReceiptUrl = getRelativeKey(req, req.file, 'receipts');
       newReceiptHash = req.file.path ? computeFileHash(req.file.path) : null;
+      if (newReceiptHash) {
+        const matchedDuplicate = await findDuplicateByReceiptHash(
+          connection,
+          userId,
+          newReceiptHash,
+          txId
+        );
+        if (matchedDuplicate) {
+          await connection.rollback();
+          cleanupUploadedFiles(req);
+          return res.status(409).json({
+            error: `Duplicate receipt: this exact receipt file was already uploaded ("${matchedDuplicate.title}").`,
+            isDuplicate: true,
+            matchedTransaction: matchedDuplicate,
+          });
+        }
+      }
       if (tx.receipt_url) {
         oldReceiptToDelete = tx.receipt_url;
       }
