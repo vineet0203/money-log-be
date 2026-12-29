@@ -674,6 +674,8 @@ exports.getFolderReceipts = async (req, res) => {
 exports.deleteReceipt = async (req, res) => {
   const userId = req.user.id;
   const receiptId = req.params.id;
+  const deleteTransaction =
+    req.query.deleteTransaction === 'true' || req.body?.deleteTransaction === true;
   try {
     await ensureReceiptsTableAndBackfill(userId);
     const [rows] = await pool.query(
@@ -687,16 +689,27 @@ exports.deleteReceipt = async (req, res) => {
 
     await pool.query('DELETE FROM receipts WHERE id = ? AND user_id = ?', [receiptId, userId]);
     if (receipt.transaction_id) {
-      await pool.query(
-        'UPDATE transactions SET receipt_url = NULL WHERE id = ? AND user_id = ? AND receipt_url = ?',
-        [receipt.transaction_id, userId, receipt.file_url]
-      );
+      if (deleteTransaction) {
+        await pool.query('DELETE FROM transactions WHERE id = ? AND user_id = ?', [
+          receipt.transaction_id,
+          userId,
+        ]);
+      } else {
+        await pool.query(
+          'UPDATE transactions SET receipt_url = NULL WHERE id = ? AND user_id = ? AND receipt_url = ?',
+          [receipt.transaction_id, userId, receipt.file_url]
+        );
+      }
     }
     if (receipt.file_url) {
       deleteFile(receipt.file_url);
     }
 
-    res.status(200).json({ message: 'Receipt deleted successfully.' });
+    res.status(200).json({
+      message: deleteTransaction
+        ? 'Receipt and associated transaction deleted successfully.'
+        : 'Receipt deleted successfully.',
+    });
   } catch (error) {
     console.error('[Receipts] deleteReceipt error:', error);
     res.status(500).json({ error: 'Failed to delete receipt.' });
@@ -710,6 +723,8 @@ exports.deleteReceipt = async (req, res) => {
 exports.deleteFolder = async (req, res) => {
   const userId = req.user.id;
   const folderDate = req.params.date;
+  const deleteTransaction =
+    req.query.deleteTransaction === 'true' || req.body?.deleteTransaction === true;
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(folderDate || ''))) {
     return res.status(400).json({ error: 'Invalid folder date format (expected YYYY-MM-DD).' });
@@ -733,10 +748,17 @@ exports.deleteFolder = async (req, res) => {
 
     const txIds = rows.map((r) => r.transaction_id).filter(Boolean);
     if (txIds.length > 0) {
-      await pool.query(
-        'UPDATE transactions SET receipt_url = NULL WHERE user_id = ? AND id IN (?)',
-        [userId, txIds]
-      );
+      if (deleteTransaction) {
+        await pool.query('DELETE FROM transactions WHERE user_id = ? AND id IN (?)', [
+          userId,
+          txIds,
+        ]);
+      } else {
+        await pool.query(
+          'UPDATE transactions SET receipt_url = NULL WHERE user_id = ? AND id IN (?)',
+          [userId, txIds]
+        );
+      }
     }
 
     for (const row of rows) {
