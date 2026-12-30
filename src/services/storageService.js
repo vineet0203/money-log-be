@@ -157,7 +157,7 @@ const optimizeUploadedPdf = async (file) => {
 
   try {
     const originalBytes = fs.readFileSync(file.path);
-    const pdfDoc = await PDFDocument.load(originalBytes);
+    const pdfDoc = await PDFDocument.load(originalBytes, { updateMetadata: false });
     const optimizedBytes = await pdfDoc.save({
       useObjectStreams: true,
       addDefaultPage: false,

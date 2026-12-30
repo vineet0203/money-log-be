@@ -666,7 +666,7 @@ exports.createTransaction = async (req, res) => {
             type,
             verifiedCategoryId,
             payment_method ? String(payment_method).trim() : null,
-            shouldFlagDuplicate ? 'duplicate_flagged' : 'processed',
+            'processed',
             duplicateOfTransactionId,
           ]
         );
@@ -751,9 +751,7 @@ exports.createTransaction = async (req, res) => {
       id: transactionId,
       message: 'Transaction created successfully',
       receipt_url: formattedTx?.receipt_url,
-      duplicateWarning: shouldFlagDuplicate
-        ? `An identical receipt file already exists${matchedDuplicate?.title ? ` ("${matchedDuplicate.title}")` : ''}.`
-        : null,
+      duplicateWarning: null,
       duplicateOfTransactionId,
       data: formattedTx
     });
@@ -877,7 +875,7 @@ exports.updateTransaction = async (req, res) => {
           connection,
           userId,
           newReceiptHash,
-          txId
+          Number(transactionId)
         );
         if (matchedDuplicate) {
           await connection.rollback();
