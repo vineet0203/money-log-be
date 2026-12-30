@@ -1,5 +1,3 @@
-const fs = require('fs');
-const crypto = require('crypto');
 const { pool } = require('../config/db');
 const {
   getRelativeKey,
@@ -8,6 +6,13 @@ const {
   buildPublicUrl,
 } = require('../services/storageService');
 const { extractReceiptWithAI } = require('../services/receiptAiService');
+const {
+  computeFileHash,
+  getNowDateAndTime,
+  normalizeTimeTo24h,
+  findDuplicateByReceiptHash,
+  findDuplicateByFields,
+} = require('../services/duplicateService');
 
 let receiptsTableInitialized = false;
 const backfilledUsers = new Set();
@@ -30,6 +35,7 @@ async function ensureReceiptsTableAndBackfill(userId) {
         merchant_name VARCHAR(255) NOT NULL DEFAULT 'Receipt',
         amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
         receipt_date DATE DEFAULT NULL,
+        receipt_time TIME DEFAULT NULL,
         type ENUM('expense','income') NOT NULL DEFAULT 'expense',
         category_id INT DEFAULT NULL,
         payment_method VARCHAR(100) DEFAULT NULL,
@@ -48,6 +54,14 @@ async function ensureReceiptsTableAndBackfill(userId) {
         CONSTRAINT fk_receipts_cat FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE SET NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
     `);
+    const [rcptTimeCols] = await pool.query(
+      "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'receipts' AND COLUMN_NAME = 'receipt_time'"
+    );
+    if (rcptTimeCols.length === 0) {
+      await pool.query(
+        'ALTER TABLE receipts ADD COLUMN receipt_time TIME DEFAULT NULL AFTER receipt_date'
+      );
+    }
     receiptsTableInitialized = true;
   }
 
@@ -71,11 +85,6 @@ async function ensureReceiptsTableAndBackfill(userId) {
     );
     backfilledUsers.add(userId);
   }
-}
-
-function computeFileHash(filePath) {
-  const buf = fs.readFileSync(filePath);
-  return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
 function formatReceiptRow(req, row) {
@@ -106,6 +115,7 @@ function formatReceiptRow(req, row) {
     transactionId: row.transaction_id,
     folderDate,
     receiptDate,
+    receiptTime: row.receipt_time ? String(row.receipt_time).slice(0, 8) : null,
     fileUrl,
     fileName: row.file_name || 'receipt',
     isPdf: String(row.file_url || '').toLowerCase().endsWith('.pdf'),
@@ -211,49 +221,28 @@ exports.scanReceipt = async (req, res) => {
       categories,
     });
 
-    // Tier 2: Matching transaction (same amount +-0.01, date +-2 days, and similar merchant/title)
-    if (extracted.amount > 0) {
-      const [txCandidates] = await pool.query(
-        `SELECT id, title, amount, date, type, receipt_url
-         FROM transactions
-         WHERE user_id = ?
-           AND type = ?
-           AND ABS(amount - ?) <= 0.01
-           AND ABS(DATEDIFF(date, ?)) <= 2
-         ORDER BY ABS(DATEDIFF(date, ?)) ASC
-         LIMIT 5`,
-        [userId, extracted.type, extracted.amount, extracted.receiptDate, extracted.receiptDate]
-      );
+    // Tier 2: Shared field-value check on exact same day (fuzzy match -> show warning, don't hard-block)
+    let matchedTransaction = null;
+    let matchedTransactions = [];
+    let isDuplicate = false;
+    let duplicateReason = null;
 
-      const normMerchant = extracted.merchantName.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const matchedList = txCandidates.filter((tx) => {
-        const normTitle = String(tx.title || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (!normMerchant || !normTitle) return false;
-        return (
-          normTitle.includes(normMerchant) ||
-          normMerchant.includes(normTitle) ||
-          normTitle.slice(0, 4) === normMerchant.slice(0, 4)
-        );
+    if (extracted.amount > 0) {
+      const matchedList = await findDuplicateByFields(pool, userId, {
+        type: extracted.type,
+        amount: extracted.amount,
+        date: extracted.receiptDate,
+        time: extracted.receiptTime,
+        title: extracted.merchantName,
       });
 
       if (matchedList.length > 0) {
-        matchedList.forEach(addMatchedTx);
-        const matchedTransactions = Array.from(matchedTransactionsMap.values());
-        const first = matchedTransactions[0];
-        deleteFile(relativeUrl);
-        return res.status(409).json({
-          error: `Duplicate receipt: a similar transaction ("${first.title}" for $${Number(first.amount).toFixed(2)}) already exists around this date.`,
-          isDuplicate: true,
-          matchedTransaction: first || null,
-          matchedTransactions,
-        });
+        const first = matchedList[0];
+        matchedTransaction = first;
+        matchedTransactions = matchedList;
+        duplicateReason = `Possible duplicate: a similar transaction ("${first.title}" for $${Number(first.amount).toFixed(2)}) already exists on ${first.date}${first.time ? ` at ${first.time.slice(0, 5)}` : ''}. Please verify before saving.`;
       }
     }
-
-    const matchedTransaction = null;
-
-    const isDuplicate = false;
-    const duplicateReason = null;
 
     const aiPayload = {
       lineItems: extracted.lineItems,
@@ -265,9 +254,9 @@ exports.scanReceipt = async (req, res) => {
     const [insertRes] = await pool.query(
       `INSERT INTO receipts (
         user_id, folder_date, file_url, file_name, file_hash,
-        merchant_name, amount, receipt_date, type, category_id,
+        merchant_name, amount, receipt_date, receipt_time, type, category_id,
         payment_method, tax_amount, ai_raw_json, status, duplicate_of_transaction_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         userId,
         extracted.receiptDate,
@@ -277,13 +266,14 @@ exports.scanReceipt = async (req, res) => {
         extracted.merchantName,
         extracted.amount,
         extracted.receiptDate,
+        extracted.receiptTime || getNowDateAndTime().time,
         extracted.type,
         extracted.matchedCategoryId,
         extracted.paymentMethod,
         extracted.taxAmount,
         JSON.stringify(aiPayload),
         isDuplicate ? 'duplicate_flagged' : 'pending_review',
-        matchedTransaction?.id || null,
+        isDuplicate ? (matchedTransaction?.id || null) : null,
       ]
     );
 
@@ -301,6 +291,7 @@ exports.scanReceipt = async (req, res) => {
         merchantName: extracted.merchantName,
         amount: extracted.amount,
         receiptDate: extracted.receiptDate,
+        receiptTime: extracted.receiptTime || getNowDateAndTime().time,
         type: extracted.type,
         matchedCategoryId: extracted.matchedCategoryId,
         suggestedNewCategory: extracted.suggestedNewCategory,
@@ -313,6 +304,7 @@ exports.scanReceipt = async (req, res) => {
       isDuplicate,
       duplicateReason,
       matchedTransaction,
+      matchedTransactions,
     });
   } catch (error) {
     cleanupUploadedFiles(req);
@@ -336,6 +328,7 @@ exports.confirmReceipt = async (req, res) => {
     merchantName,
     amount,
     receiptDate,
+    receiptTime,
     type = 'expense',
     categoryId,
     createCategory = false,
@@ -346,7 +339,7 @@ exports.confirmReceipt = async (req, res) => {
   } = req.body;
 
   const [txCols] = await pool.query(
-    "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'transactions' AND COLUMN_NAME IN ('payment_method', 'receipt_hash')"
+    "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'transactions' AND COLUMN_NAME IN ('payment_method', 'receipt_hash', 'receipt_time')"
   );
   const existingColNames = new Set(txCols.map((c) => c.COLUMN_NAME));
   if (!existingColNames.has('payment_method')) {
@@ -357,6 +350,11 @@ exports.confirmReceipt = async (req, res) => {
   if (!existingColNames.has('receipt_hash')) {
     await pool.query(
       'ALTER TABLE transactions ADD COLUMN receipt_hash CHAR(64) DEFAULT NULL AFTER receipt_url'
+    );
+  }
+  if (!existingColNames.has('receipt_time')) {
+    await pool.query(
+      'ALTER TABLE transactions ADD COLUMN receipt_time TIME DEFAULT NULL AFTER date'
     );
   }
 
@@ -386,9 +384,14 @@ exports.confirmReceipt = async (req, res) => {
       return res.status(400).json({ error: 'Amount must be greater than 0.' });
     }
     const txTitle = String(merchantName || receipt.merchant_name || 'Receipt').trim().slice(0, 255);
+    const { date: nowDate, time: nowTime } = getNowDateAndTime();
     const txDate = /^\d{4}-\d{2}-\d{2}$/.test(String(receiptDate || ''))
       ? String(receiptDate)
-      : new Date().toISOString().slice(0, 10);
+      : nowDate;
+    const txTime =
+      normalizeTimeTo24h(receiptTime) ||
+      normalizeTimeTo24h(receipt.receipt_time) ||
+      nowTime;
 
     let finalCategoryId = categoryId ? Number(categoryId) : null;
     let createdCategory = null;
@@ -428,9 +431,9 @@ exports.confirmReceipt = async (req, res) => {
     const description = notes ? String(notes).trim() : null;
 
     const [txRes] = await conn.query(
-      `INSERT INTO transactions (user_id, title, amount, type, date, category_id, payment_method, description, receipt_url, receipt_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [userId, txTitle, txAmount, txType, txDate, finalCategoryId, finalPaymentMethod, description, receipt.file_url, receipt.file_hash || null]
+      `INSERT INTO transactions (user_id, title, amount, type, date, receipt_time, category_id, payment_method, description, receipt_url, receipt_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [userId, txTitle, txAmount, txType, txDate, txTime, finalCategoryId, finalPaymentMethod, description, receipt.file_url, receipt.file_hash || null]
     );
 
     const savedStatus = receipt.duplicate_of_transaction_id ? 'duplicate_flagged' : 'processed';
@@ -438,7 +441,7 @@ exports.confirmReceipt = async (req, res) => {
     await conn.query(
       `UPDATE receipts
        SET transaction_id = ?, folder_date = ?, merchant_name = ?, amount = ?,
-           receipt_date = ?, type = ?, category_id = ?, payment_method = ?, status = ?
+           receipt_date = ?, receipt_time = ?, type = ?, category_id = ?, payment_method = ?, status = ?
        WHERE id = ? AND user_id = ?`,
       [
         txRes.insertId,
@@ -446,6 +449,7 @@ exports.confirmReceipt = async (req, res) => {
         txTitle,
         txAmount,
         txDate,
+        txTime,
         txType,
         finalCategoryId,
         paymentMethod || receipt.payment_method || null,

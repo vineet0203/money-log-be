@@ -1,15 +1,29 @@
-const fs = require('fs');
-const crypto = require('crypto');
 const { pool } = require('../config/db');
 const { deleteFile, cleanupUploadedFiles, getRelativeKey, buildPublicUrl } = require('../services/storageService');
 const recurringService = require('../services/recurringService');
+const {
+  computeFileHash,
+  getNowDateAndTime,
+  normalizeTimeTo24h,
+  findDuplicateByReceiptHash,
+  findDuplicateByFields,
+} = require('../services/duplicateService');
 
-function computeFileHash(filePath) {
+let hasCheckedReceiptTimeColumn = false;
+async function ensureTransactionReceiptTimeColumn() {
+  if (hasCheckedReceiptTimeColumn) return;
   try {
-    const buf = fs.readFileSync(filePath);
-    return crypto.createHash('sha256').update(buf).digest('hex');
-  } catch {
-    return null;
+    const [cols] = await pool.query(
+      "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'transactions' AND COLUMN_NAME = 'receipt_time'"
+    );
+    if (cols.length === 0) {
+      await pool.query(
+        'ALTER TABLE transactions ADD COLUMN receipt_time TIME DEFAULT NULL AFTER date'
+      );
+    }
+    hasCheckedReceiptTimeColumn = true;
+  } catch (err) {
+    console.warn('Could not check or add receipt_time column on transactions:', err.message);
   }
 }
 
@@ -57,61 +71,6 @@ exports.getPaymentMethods = async (_req, res) => {
     data: US_CANADA_PAYMENT_METHODS,
   });
 };
-
-async function findDuplicateByReceiptHash(executor, userId, fileHash, excludeTransactionId = null) {
-  if (!fileHash) return null;
-
-  const txParams = [userId, fileHash];
-  let txSql = 'SELECT id, title, amount, date, type FROM transactions WHERE user_id = ? AND receipt_hash = ?';
-  if (excludeTransactionId) {
-    txSql += ' AND id != ?';
-    txParams.push(excludeTransactionId);
-  }
-  txSql += ' LIMIT 1';
-
-  const [txRows] = await executor.query(txSql, txParams);
-  if (txRows.length > 0) {
-    const t = txRows[0];
-    return {
-      id: t.id,
-      title: t.title,
-      amount: Number(t.amount || 0),
-      date: t.date instanceof Date ? t.date.toISOString().slice(0, 10) : String(t.date || '').slice(0, 10),
-      type: t.type,
-    };
-  }
-
-  const [rcptTable] = await executor.query(
-    "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'receipts'"
-  );
-  if (rcptTable.length > 0) {
-    const rcptParams = [userId, fileHash];
-    let rcptSql =
-      "SELECT transaction_id, merchant_name, amount, folder_date, type FROM receipts WHERE user_id = ? AND file_hash = ? AND status IN ('processed', 'duplicate_flagged')";
-    if (excludeTransactionId) {
-      rcptSql += ' AND (transaction_id IS NULL OR transaction_id != ?)';
-      rcptParams.push(excludeTransactionId);
-    }
-    rcptSql += ' LIMIT 1';
-
-    const [rcptRows] = await executor.query(rcptSql, rcptParams);
-    if (rcptRows.length > 0) {
-      const r = rcptRows[0];
-      return {
-        id: r.transaction_id || null,
-        title: r.merchant_name || 'Receipt',
-        amount: Number(r.amount || 0),
-        date:
-          r.folder_date instanceof Date
-            ? r.folder_date.toISOString().slice(0, 10)
-            : String(r.folder_date || '').slice(0, 10),
-        type: r.type,
-      };
-    }
-  }
-
-  return null;
-}
 
 exports.checkReceiptHash = async (req, res) => {
   try {
@@ -510,7 +469,7 @@ exports.getTransactions = async (req, res) => {
 };
 
 exports.createTransaction = async (req, res) => {
-  const { title, amount, type, date, category_id, payment_method, save_as_duplicate, description, subscription_id, occurrence_id } = req.body;
+  const { title, amount, type, date, receipt_time, category_id, payment_method, save_as_duplicate, description, subscription_id, occurrence_id } = req.body;
   const receipt_url = req.file ? getRelativeKey(req, req.file, 'receipts') : null;
   const receipt_hash = req.file?.path ? computeFileHash(req.file.path) : null;
 
@@ -519,8 +478,12 @@ exports.createTransaction = async (req, res) => {
     return res.status(400).json({ error: 'Title, amount, type, and date are required' });
   }
 
+  const normalizedReceiptTime =
+    normalizeTimeTo24h(receipt_time) || (receipt_url ? getNowDateAndTime().time : null);
+
   await ensureTransactionPaymentMethodColumn();
   await ensureTransactionReceiptHashColumn();
+  await ensureTransactionReceiptTimeColumn();
 
   const connection = await pool.getConnection();
   let committed = false;
@@ -604,7 +567,7 @@ exports.createTransaction = async (req, res) => {
       verifiedCategoryId = parsedCatId;
     }
 
-    // Check if an identical receipt file hash already exists for this user (hash-only check)
+    // Tier 1: Exact file hash match (shared with AI receipt scan)
     const matchedDuplicate = receipt_hash
       ? await findDuplicateByReceiptHash(connection, req.user.id, receipt_hash)
       : null;
@@ -617,19 +580,38 @@ exports.createTransaction = async (req, res) => {
         matchedTransaction: matchedDuplicate,
       });
     }
+
+    // Tier 2: Shared field-value match on exact same day (warning only, do not hard-block)
+    let fuzzyWarning = null;
+    let fuzzyMatches = [];
+    if (receipt_url) {
+      const fieldMatches = await findDuplicateByFields(connection, req.user.id, {
+        type,
+        amount,
+        date,
+        time: normalizedReceiptTime,
+        title,
+      });
+      if (fieldMatches.length > 0) {
+        const first = fieldMatches[0];
+        fuzzyMatches = fieldMatches;
+        fuzzyWarning = `Possible duplicate: a similar transaction ("${first.title}" for $${Number(first.amount).toFixed(2)}) already exists on ${first.date}${first.time ? ` at ${first.time.slice(0, 5)}` : ''}.`;
+      }
+    }
     const duplicateOfTransactionId = null;
 
     // Insert Transaction
     const [result] = await connection.query(
       `INSERT INTO transactions 
-      (user_id, title, amount, type, date, category_id, payment_method, description, receipt_url, receipt_hash, subscription_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (user_id, title, amount, type, date, receipt_time, category_id, payment_method, description, receipt_url, receipt_hash, subscription_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         req.user.id,
         title,
         amount,
         type,
         date,
+        normalizedReceiptTime,
         verifiedCategoryId,
         payment_method ? String(payment_method).trim() : null,
         description || null,
@@ -647,29 +629,59 @@ exports.createTransaction = async (req, res) => {
         "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'receipts'"
       );
       if (rcptTbl.length > 0) {
-        await connection.query(
-          `INSERT INTO receipts (
-            user_id, transaction_id, folder_date, file_url, file_name, file_hash,
-            merchant_name, amount, receipt_date, type, category_id, payment_method,
-            status, duplicate_of_transaction_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            req.user.id,
-            transactionId,
-            date,
-            receipt_url,
-            req.file?.originalname || req.file?.filename || 'receipt',
-            receipt_hash,
-            title,
-            amount,
-            date,
-            type,
-            verifiedCategoryId,
-            payment_method ? String(payment_method).trim() : null,
-            'processed',
-            duplicateOfTransactionId,
-          ]
+        const [rcptTimeCols] = await connection.query(
+          "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'receipts' AND COLUMN_NAME = 'receipt_time'"
         );
+        if (rcptTimeCols.length > 0) {
+          await connection.query(
+            `INSERT INTO receipts (
+              user_id, transaction_id, folder_date, file_url, file_name, file_hash,
+              merchant_name, amount, receipt_date, receipt_time, type, category_id, payment_method,
+              status, duplicate_of_transaction_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              req.user.id,
+              transactionId,
+              date,
+              receipt_url,
+              req.file?.originalname || req.file?.filename || 'receipt',
+              receipt_hash,
+              title,
+              amount,
+              date,
+              normalizedReceiptTime,
+              type,
+              verifiedCategoryId,
+              payment_method ? String(payment_method).trim() : null,
+              'processed',
+              duplicateOfTransactionId,
+            ]
+          );
+        } else {
+          await connection.query(
+            `INSERT INTO receipts (
+              user_id, transaction_id, folder_date, file_url, file_name, file_hash,
+              merchant_name, amount, receipt_date, type, category_id, payment_method,
+              status, duplicate_of_transaction_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              req.user.id,
+              transactionId,
+              date,
+              receipt_url,
+              req.file?.originalname || req.file?.filename || 'receipt',
+              receipt_hash,
+              title,
+              amount,
+              date,
+              type,
+              verifiedCategoryId,
+              payment_method ? String(payment_method).trim() : null,
+              'processed',
+              duplicateOfTransactionId,
+            ]
+          );
+        }
       }
     }
 
@@ -751,8 +763,9 @@ exports.createTransaction = async (req, res) => {
       id: transactionId,
       message: 'Transaction created successfully',
       receipt_url: formattedTx?.receipt_url,
-      duplicateWarning: null,
+      duplicateWarning: fuzzyWarning,
       duplicateOfTransactionId,
+      matchedTransactions: fuzzyMatches,
       data: formattedTx
     });
   } catch (error) {
@@ -802,6 +815,7 @@ exports.updateTransaction = async (req, res) => {
     amount, 
     type, 
     date, 
+    receipt_time,
     category_id, 
     payment_method,
     save_as_duplicate,
@@ -817,6 +831,7 @@ exports.updateTransaction = async (req, res) => {
 
   await ensureTransactionPaymentMethodColumn();
   await ensureTransactionReceiptHashColumn();
+  await ensureTransactionReceiptTimeColumn();
 
   try {
     await connection.beginTransaction();
@@ -904,6 +919,27 @@ exports.updateTransaction = async (req, res) => {
     const updatedAmount = tx.subscription_id != null ? tx.amount : (amount !== undefined ? parseFloat(amount) : tx.amount);
     const updatedType = tx.subscription_id != null ? tx.type : (type !== undefined ? type : tx.type);
     const updatedDate = tx.subscription_id != null ? tx.date : (date !== undefined ? date : tx.date);
+    const updatedReceiptTime =
+      receipt_time !== undefined
+        ? normalizeTimeTo24h(receipt_time)
+        : (tx.receipt_time ? String(tx.receipt_time).slice(0, 8) : (req.file ? getNowDateAndTime().time : null));
+
+    // Tier 2 field-value check on exact same day (warning only, do not hard-block)
+    let updateFuzzyWarning = null;
+    if (newReceiptUrl && req.file) {
+      const fieldMatches = await findDuplicateByFields(connection, userId, {
+        type: updatedType,
+        amount: updatedAmount,
+        date: updatedDate,
+        time: updatedReceiptTime,
+        title: updatedTitle,
+        excludeTransactionId: Number(transactionId),
+      });
+      if (fieldMatches.length > 0) {
+        const first = fieldMatches[0];
+        updateFuzzyWarning = `Possible duplicate: a similar transaction ("${first.title}" for $${Number(first.amount).toFixed(2)}) already exists on ${first.date}${first.time ? ` at ${first.time.slice(0, 5)}` : ''}.`;
+      }
+    }
     const updatedCategoryId = category_id !== undefined ? (category_id === '' || category_id === null ? null : category_id) : tx.category_id;
     const updatedPaymentMethod =
       payment_method !== undefined
@@ -920,6 +956,7 @@ exports.updateTransaction = async (req, res) => {
         amount = ?,
         type = ?,
         date = ?,
+        receipt_time = ?,
         category_id = ?,
         payment_method = ?,
         description = ?,
@@ -935,6 +972,7 @@ exports.updateTransaction = async (req, res) => {
         updatedAmount,
         updatedType,
         updatedDate,
+        updatedReceiptTime,
         updatedCategoryId,
         updatedPaymentMethod,
         updatedDescription,
@@ -1067,6 +1105,7 @@ exports.deleteTransaction = async (req, res) => {
   const connection = await pool.getConnection();
   await ensureTransactionPaymentMethodColumn();
   await ensureTransactionReceiptHashColumn();
+  await ensureTransactionReceiptTimeColumn();
 
   try {
     await connection.beginTransaction();

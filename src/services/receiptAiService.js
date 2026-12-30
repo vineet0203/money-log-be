@@ -3,6 +3,7 @@ const {
   buildPdfContentPart,
   generateJsonCompletion,
 } = require('./aiService');
+const { getNowDateAndTime, normalizeTimeTo24h } = require('./duplicateService');
 
 /**
  * Extracts structured receipt details using the shared OpenAI service.
@@ -12,7 +13,7 @@ async function extractReceiptWithAI({ filePath, mimeType, categories = [] }) {
     .map((c) => `- id=${c.id}, name="${c.name}", type="${c.type}"`)
     .join('\n');
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const { date: todayStr, time: nowTimeStr } = getNowDateAndTime();
 
   const systemPrompt = `You are a precision financial receipt & invoice OCR parser for moneylog.
 Carefully inspect the entire image/PDF and return ONLY a valid JSON object with this exact shape:
@@ -20,6 +21,7 @@ Carefully inspect the entire image/PDF and return ONLY a valid JSON object with 
   "merchantName": "string (store, vendor, or business name; concise, corrected only for obvious font artifacts)",
   "amount": number (final grand total paid at the bottom of the receipt; 0 if truly unreadable)",
   "receiptDate": "YYYY-MM-DD (use ${todayStr} ONLY if no date is visible anywhere)",
+  "receiptTime": "HH:mm:ss in 24-hour format (e.g. 2:35 PM -> 14:35:00, 12:05 AM -> 00:05:00, 12:05 PM -> 12:05:00; use ${nowTimeStr} or null if no time is visible)",
   "type": "expense" | "income",
   "matchedCategoryId": number | null,
   "suggestedCategoryName": "string (concise category name when matchedCategoryId is null)",
@@ -49,9 +51,11 @@ Extraction Rules:
      • Do NOT fabricate missing digits, dates, or payment methods.
      • Use the final bottom-most total line visible for "amount".
      • Lower "confidence.level" to "low" or "medium", lower "confidence.score", and clearly explain the issues in "confidence.reason" and "notes".
-2. DATE FORMAT (US/Canada default):
+2. DATE & TIME FORMAT (US/Canada default):
    - For ambiguous numeric dates like 12/03/2026, ALWAYS interpret as MM/DD/YYYY (month/day/year -> 2026-12-03) unless the first number is > 12 or the receipt clearly indicates a non-US/Canada country/currency (e.g. UK, India, EU).
+   - If a time is printed (12-hour with AM/PM OR 24-hour format), ALWAYS convert to 24-hour "HH:mm:ss" for "receiptTime" (e.g. "2:35 PM" -> "14:35:00", "12:05 AM" -> "00:05:00", "12:05 PM" -> "12:05:00", "09:15" -> "09:15:00").
    - If no date is visible, use "${todayStr}" and mention "No date visible on receipt" in "confidence.reason" or "notes".
+   - If no time is visible, return null for "receiptTime".
 3. CATEGORY:
    - Set "matchedCategoryId" ONLY to an existing category id above whose name AND type ("expense" or "income") fit the receipt.
    - Otherwise set "matchedCategoryId" to null and provide a clean "suggestedCategoryName" (e.g. "Groceries", "Fuel & Gas", "Dining Out", "Utilities", "Healthcare", "Travel", "Office Supplies").
@@ -91,6 +95,7 @@ Extraction Rules:
   const validDate = /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.receiptDate || ''))
     ? String(parsed.receiptDate)
     : todayStr;
+  const normalizedReceiptTime = normalizeTimeTo24h(parsed.receiptTime) || nowTimeStr;
 
   let matchedCategory = categories.find(
     (c) => Number(c.id) === Number(parsed.matchedCategoryId)
@@ -194,6 +199,7 @@ Extraction Rules:
     merchantName: String(parsed.merchantName || 'Scanned Receipt').trim().slice(0, 255),
     amount,
     receiptDate: validDate,
+    receiptTime: normalizedReceiptTime,
     type: normalizedType,
     matchedCategoryId,
     suggestedNewCategory,
