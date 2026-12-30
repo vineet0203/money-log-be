@@ -4,7 +4,7 @@ const receiptController = require('../controllers/receiptController');
 const { verifyToken } = require('../middleware/authMiddleware');
 const { getUploadMiddleware } = require('../services/storageService');
 
-const upload = getUploadMiddleware('receipts', 5);
+const upload = getUploadMiddleware('receipts', 35);
 
 router.use(verifyToken);
 

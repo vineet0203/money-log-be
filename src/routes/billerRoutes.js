@@ -12,7 +12,7 @@ const {
   payBillerSchema,
 } = require('../validations/billers/billerValidation');
 
-const upload = getUploadMiddleware('receipts', 5);
+const upload = getUploadMiddleware('receipts', 35);
 
 router.use(verifyToken);
 router.use(requireMinPlan('personal-pro'));

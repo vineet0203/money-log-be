@@ -16,7 +16,7 @@ const {
 const { getUploadMiddleware } = require('../services/storageService');
 
 // Configure single storage boundary upload middleware (§7)
-const upload = getUploadMiddleware('receipts', 5);
+const upload = getUploadMiddleware('receipts', 35);
 
 router.use(verifyToken);
 

@@ -185,8 +185,8 @@ const optimizeUploadedFile = async (file, detectedMime) => {
 };
 
 /**
- * Losslessly optimize an uploaded image and normalize it to a single .webp format
- * without losing any pixel dimensions or visual quality (strips EXIF metadata after baking rotation).
+ * Optimize an uploaded image by auto-orienting, resizing to fit within 2000x2000px
+ * (without enlarging smaller images), and converting to deterministic WebP (q82).
  * PDFs are left untouched.
  */
 const optimizeUploadedImage = async (file, detectedMime) => {
@@ -204,7 +204,13 @@ const optimizeUploadedImage = async (file, detectedMime) => {
   try {
     const info = await sharp(file.path)
       .rotate()
-      .webp({ lossless: true, effort: 4 })
+      .resize({
+        width: 2000,
+        height: 2000,
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .webp({ quality: 82, effort: 4 })
       .toFile(tempPath);
 
     if (tempPath !== targetPath) {
@@ -228,7 +234,7 @@ const optimizeUploadedImage = async (file, detectedMime) => {
  * Uses per-user subdirectory: uploads/<userId>/<entityType>/
  * Performs MIME normalization, magic-byte inspection, and automatic bad-file cleanup.
  */
-const getUploadMiddleware = (entityType = 'receipts', maxMb = 5) => {
+const getUploadMiddleware = (entityType = 'receipts', maxMb = 35) => {
   const allowedMap = entityType === 'profiles' ? IMAGE_MIME_TYPES : ALLOWED_MIME_TYPES;
   const allowedLabel = entityType === 'profiles'
     ? 'JPEG, PNG, WebP, or HEIC/HEIF images'
