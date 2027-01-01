@@ -399,8 +399,8 @@ exports.confirmReceipt = async (req, res) => {
     if (createCategory && newCategoryName && String(newCategoryName).trim()) {
       const catName = String(newCategoryName).trim().slice(0, 100);
       const [existingCat] = await conn.query(
-        'SELECT id, name, type, color FROM categories WHERE user_id = ? AND LOWER(name) = LOWER(?) AND type = ? LIMIT 1',
-        [userId, catName, txType]
+        'SELECT id, name, type, color FROM categories WHERE user_id = ? AND LOWER(name) = LOWER(?) LIMIT 1',
+        [userId, catName]
       );
       if (existingCat.length > 0) {
         finalCategoryId = existingCat[0].id;

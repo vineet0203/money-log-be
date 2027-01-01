@@ -10,7 +10,7 @@ const { getNowDateAndTime, normalizeTimeTo24h } = require('./duplicateService');
  */
 async function extractReceiptWithAI({ filePath, mimeType, categories = [] }) {
   const categoryListText = categories
-    .map((c) => `- id=${c.id}, name="${c.name}", type="${c.type}"`)
+    .map((c) => `- id=${c.id}, name="${c.name}"`)
     .join('\n');
 
   const { date: todayStr, time: nowTimeStr } = getNowDateAndTime();
@@ -57,7 +57,7 @@ Extraction Rules:
    - If no date is visible, use "${todayStr}" and mention "No date visible on receipt" in "confidence.reason" or "notes".
    - If no time is visible, return null for "receiptTime".
 3. CATEGORY:
-   - Set "matchedCategoryId" ONLY to an existing category id above whose name AND type ("expense" or "income") fit the receipt.
+   - Set "matchedCategoryId" ONLY to an existing category id above whose name fits the receipt (categories are shared across both expense and income).
    - Otherwise set "matchedCategoryId" to null and provide a clean "suggestedCategoryName" (e.g. "Groceries", "Fuel & Gas", "Dining Out", "Utilities", "Healthcare", "Travel", "Office Supplies").
 4. TYPE:
    - Default "type" to "expense" unless the document is clearly a payout, salary, invoice earned, or refund received.
@@ -103,7 +103,7 @@ Extraction Rules:
   if (!matchedCategory && parsed.suggestedCategoryName) {
     const targetName = String(parsed.suggestedCategoryName).trim().toLowerCase();
     matchedCategory = categories.find(
-      (c) => c.name.trim().toLowerCase() === targetName && c.type === normalizedType
+      (c) => c.name.trim().toLowerCase() === targetName
     );
   }
 
