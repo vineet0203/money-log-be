@@ -1,4 +1,5 @@
 const { pool } = require('../config/db');
+const { US_CANADA_PAYMENT_METHODS } = require('../config/defaults');
 const { deleteFile, cleanupUploadedFiles, getRelativeKey, buildPublicUrl } = require('../services/storageService');
 const recurringService = require('../services/recurringService');
 const {
@@ -44,26 +45,6 @@ async function ensureTransactionReceiptHashColumn() {
     console.warn('Could not check or add receipt_hash column on transactions:', err.message);
   }
 }
-
-const US_CANADA_PAYMENT_METHODS = [
-  'Credit Card',
-  'Debit Card',
-  'Cash',
-  'Interac e-Transfer',
-  'Apple Pay',
-  'Google Pay',
-  'PayPal',
-  'Venmo',
-  'Zelle',
-  'ACH / Bank Transfer',
-  'EFT (Electronic Funds Transfer)',
-  'Pre-Authorized Debit',
-  'Check / Cheque',
-  'Wire Transfer',
-  'Gift Card / Store Credit',
-  'Buy Now, Pay Later (Affirm / Klarna)',
-  'Online Card Payment',
-];
 
 exports.getPaymentMethods = async (_req, res) => {
   return res.json({

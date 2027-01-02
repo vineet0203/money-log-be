@@ -4,6 +4,7 @@ const {
   generateJsonCompletion,
 } = require('./aiService');
 const { getNowDateAndTime, normalizeTimeTo24h } = require('./duplicateService');
+const { US_CANADA_PAYMENT_METHODS } = require('../config/defaults');
 
 /**
  * Extracts structured receipt details using the shared OpenAI service.
@@ -18,6 +19,8 @@ async function extractReceiptWithAI({ filePath, mimeType, categories = [] }) {
   const systemPrompt = `You are a precision financial receipt & invoice OCR parser for moneylog.
 Carefully inspect the entire image/PDF and return ONLY a valid JSON object with this exact shape:
 {
+  "isReceipt": boolean (true ONLY if this is a genuine receipt, invoice, bill, payment confirmation, bank/card slip, or financial payout; false if blank, a photo of clothing/products/objects/people/scenery, or an unrelated document),
+  "rejectionReason": "string | null (when isReceipt is false, a concise 1-sentence user-friendly explanation of why it was rejected, e.g. 'This image appears to be clothing rather than a receipt or payment document.'; null when isReceipt is true)",
   "merchantName": "string (store, vendor, or business name; concise, corrected only for obvious font artifacts)",
   "amount": number (final grand total paid at the bottom of the receipt; 0 if truly unreadable)",
   "receiptDate": "YYYY-MM-DD (use ${todayStr} ONLY if no date is visible anywhere)",
@@ -45,6 +48,9 @@ User's existing categories:
 ${categoryListText || '(none yet)'}
 
 Extraction Rules:
+0. DOCUMENT VALIDATION:
+   - Set "isReceipt" to false and provide a clear "rejectionReason" if the image/PDF is blank, completely unreadable, or NOT a receipt, invoice, bill, or payment/payout document (for example: a photo of clothes, food, people, objects, screenshots of non-payment apps, or unrelated text).
+   - If it IS a receipt/invoice/payment document (even if slightly blurry or cropped), set "isReceipt" to true and "rejectionReason" to null.
 1. ACCURACY & GARBLED/BLURRY IMAGES:
    - Read every printed line carefully, especially the bottom totals section (SUBTOTAL, TAX/GST/HST, DISCOUNT, TOTAL / TOTAL PAID / AMOUNT DUE).
    - If the photo is blurry, cropped, occluded (e.g. finger covering text), or contains distorted/AI-generated/conflicting text (e.g. duplicate subtotals, misspelled words, letters inside prices like "$10.0M", or totals that don't match items):
@@ -59,8 +65,10 @@ Extraction Rules:
 3. CATEGORY:
    - Set "matchedCategoryId" ONLY to an existing category id above whose name fits the receipt (categories are shared across both expense and income).
    - Otherwise set "matchedCategoryId" to null and provide a clean "suggestedCategoryName" (e.g. "Groceries", "Fuel & Gas", "Dining Out", "Utilities", "Healthcare", "Travel", "Office Supplies").
-4. TYPE:
+4. TYPE & PAYMENT METHOD:
    - Default "type" to "expense" unless the document is clearly a payout, salary, invoice earned, or refund received.
+   - For "paymentMethod", ALWAYS prioritize the actual tender/payment line (e.g. "Tender Mode", "Payment Mode", "Paid By", "Payment Method", "Cash", "Change Due", card last 4) over any QR/promotional "Scan & Pay", "Instant Payment", or "Accepted Payment Methods" footer box.
+   - Prefer matching one of these standard names when applicable: ${US_CANADA_PAYMENT_METHODS.join(', ')}.
 5. NOTES:
    - Include ANY other useful information printed on the receipt that isn't already covered by the structured fields above (for example: store phone/address, order/PO/invoice #, cashier, tip, shipping/delivery fee, promo code, loyalty points, return/warranty policy, card last 4 digits, or warnings about blurry/missing/conflicting text).
    - Format each extra detail cleanly as short "Label: value" lines separated by newlines (no walls of text).
@@ -195,7 +203,17 @@ Extraction Rules:
     ? { level: confLevel, score: confScore, reason: confReason }
     : null;
 
+  const isReceipt = parsed.isReceipt !== false;
+  const rejectionReason =
+    !isReceipt && parsed.rejectionReason && String(parsed.rejectionReason).trim()
+      ? String(parsed.rejectionReason).trim().slice(0, 240)
+      : !isReceipt
+      ? 'This file does not appear to be a receipt, invoice, or payment document.'
+      : null;
+
   return {
+    isReceipt,
+    rejectionReason,
     merchantName: String(parsed.merchantName || 'Scanned Receipt').trim().slice(0, 255),
     amount,
     receiptDate: validDate,

@@ -221,6 +221,16 @@ exports.scanReceipt = async (req, res) => {
       categories,
     });
 
+    if (extracted.isReceipt === false) {
+      deleteFile(relativeUrl);
+      return res.status(422).json({
+        error:
+          extracted.rejectionReason ||
+          'This file does not appear to be a receipt, invoice, or payment document.',
+        isInvalidReceipt: true,
+      });
+    }
+
     // Tier 2: Shared field-value check on exact same day (fuzzy match -> show warning, don't hard-block)
     let matchedTransaction = null;
     let matchedTransactions = [];

@@ -1,4 +1,5 @@
 const { pool } = require('../config/db');
+const { DEFAULT_CATEGORIES } = require('../config/defaults');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
@@ -92,42 +93,11 @@ function handleAuthResponse({ res, req, accessToken, refreshToken, user, statusC
  * Seeds default categories for a new user
  */
 async function seedDefaultCategories(userId) {
-  const defaultCategories = [
-    // Expense categories
-    { name: 'Auto Insurance', icon: 'shield-checkmark-outline', color: '#059669', type: 'expense' },
-    { name: 'Auto Loan', icon: 'car-outline', color: '#D946EF', type: 'expense' },
-    { name: 'Cable & Streaming', icon: 'tv-outline', color: '#EC4899', type: 'expense' },
-    { name: 'Credit Cards', icon: 'card-outline', color: '#F59E0B', type: 'expense' },
-    { name: 'Electricity', icon: 'flash-outline', color: '#EAB308', type: 'expense' },
-    { name: 'Health Insurance', icon: 'heart-outline', color: '#EF4444', type: 'expense' },
-    { name: 'Home Insurance', icon: 'shield-outline', color: '#7C3AED', type: 'expense' },
-    { name: 'Internet', icon: 'wifi-outline', color: '#3B82F6', type: 'expense' },
-    { name: 'Medical Bills', icon: 'medkit-outline', color: '#F43F5E', type: 'expense' },
-    { name: 'Mobile Phone', icon: 'phone-portrait-outline', color: '#14B8A6', type: 'expense' },
-    { name: 'Mortgage', icon: 'home-outline', color: '#8B5CF6', type: 'expense' },
-    { name: 'Natural Gas', icon: 'flame-outline', color: '#F97316', type: 'expense' },
-    { name: 'Personal Loans', icon: 'wallet-outline', color: '#64748B', type: 'expense' },
-    { name: 'Property Taxes & HOA', icon: 'receipt-outline', color: '#84CC16', type: 'expense' },
-    { name: 'Rent', icon: 'business-outline', color: '#6366F1', type: 'expense' },
-    { name: 'Software & Subscriptions', icon: 'apps-outline', color: '#A855F7', type: 'expense' },
-    { name: 'Student Loans', icon: 'school-outline', color: '#2563EB', type: 'expense' },
-    { name: 'Trash & Recycling', icon: 'trash-outline', color: '#10B981', type: 'expense' },
-    { name: 'Tuition & Childcare', icon: 'people-outline', color: '#06B6D4', type: 'expense' },
-    { name: 'Water', icon: 'water-outline', color: '#0EA5E9', type: 'expense' },
-    // Income categories
-    { name: 'Salary', icon: 'cash-outline', color: '#159A1D', type: 'income' },
-    { name: 'Freelance', icon: 'briefcase-outline', color: '#10B981', type: 'income' },
-    { name: 'Business Income', icon: 'storefront-outline', color: '#0EA5E9', type: 'income' },
-    { name: 'Investments & Dividends', icon: 'trending-up-outline', color: '#8B5CF6', type: 'income' },
-    { name: 'Rental Income', icon: 'home-outline', color: '#14B8A6', type: 'income' },
-    { name: 'Bonus & Gifts', icon: 'gift-outline', color: '#F59E0B', type: 'income' },
-    { name: 'Other Income', icon: 'wallet-outline', color: '#64748B', type: 'income' },
-  ];
-
-  for (const cat of defaultCategories) {
+  for (const cat of DEFAULT_CATEGORIES) {
+    const budgetLimit = cat.budgetLimit === undefined ? 100.0 : cat.budgetLimit;
     await pool.query(
-      'INSERT INTO categories (user_id, name, type, icon_name, color, budget_limit) VALUES (?, ?, ?, ?, ?, ?)',
-      [userId, cat.name, cat.type || 'expense', cat.icon, cat.color, cat.type === 'income' ? null : 100.0]
+      'INSERT INTO categories (user_id, name, icon_name, color, budget_limit) VALUES (?, ?, ?, ?, ?)',
+      [userId, cat.name, cat.icon, cat.color, budgetLimit]
     );
   }
 }
